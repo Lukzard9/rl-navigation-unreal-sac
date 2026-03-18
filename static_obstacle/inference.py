@@ -25,7 +25,7 @@ class ActorNetwork(nn.Module):
     def forward(self, x):
         return self.net(x)
 
-OBS_DIM = 3
+OBS_DIM = 5  # [theta, goal_x, goal_y, obs_x, obs_y]
 ACTION_DIM = 2
 
 actor_module = TensorDictModule(
@@ -43,10 +43,10 @@ actor = ProbabilisticActor(
 )
 
 try:
-    actor.load_state_dict(torch.load("unicycle_sac_actor.pth"))
+    actor.load_state_dict(torch.load("static_obstacle.pth"))
     print("Successfully loaded trained weights!")
 except FileNotFoundError:
-    print("Error: Could not find 'unicycle_sac_actor.pth'. Did training finish?")
+    print("Error: Could not find 'static_obstacle.pth'. Did training finish?")
     exit()
 
 base_env = UnicycleSimulator()
@@ -57,12 +57,15 @@ print("Starting inference episode...")
 x_trajectory = [0.0]
 y_trajectory = [0.0]
 theta_trajectory = [0.0]
+obstacle_x_traj = []
+obstacle_y_traj = []
 rewards_list = []
 distances_to_goal = []
 
 obs, _ = base_env.reset()
 total_reward = 0.0
 success = False
+crashed = False
 steps_taken = 0
 
 with set_exploration_type(ExplorationType.MODE), torch.no_grad():
@@ -79,6 +82,13 @@ with set_exploration_type(ExplorationType.MODE), torch.no_grad():
         x_trajectory.append(x)
         y_trajectory.append(y)
         theta_trajectory.append(theta)
+        
+        obs_x_rel, obs_y_rel = base_env.obstacle
+        obs_x_world = x + obs_x_rel * np.cos(theta) - obs_y_rel * np.sin(theta)
+        obs_y_world = y + obs_x_rel * np.sin(theta) + obs_y_rel * np.cos(theta)
+        obstacle_x_traj.append(obs_x_world)
+        obstacle_y_traj.append(obs_y_world)
+        
         rewards_list.append(reward)
         distances_to_goal.append(info["distance_to_goal"])
         
@@ -86,7 +96,18 @@ with set_exploration_type(ExplorationType.MODE), torch.no_grad():
         steps_taken += 1
         
         if terminated:
-            success = True
+            goal_x = obs[1]
+            goal_y = obs[2]
+            obs_x = obs[3]
+            obs_y = obs[4]
+            
+            distance_to_goal = np.hypot(goal_x, goal_y)
+            distance_to_obstacle = np.hypot(obs_x, obs_y)
+            
+            if distance_to_obstacle < 0.5:
+                crashed = True
+            elif distance_to_goal < 0.1:
+                success = True
             break
         if truncated:
             break
@@ -98,7 +119,7 @@ goal_y = y_final + goal_x_rel * np.sin(theta_final) + goal_y_rel * np.cos(theta_
 
 print(f"Episode finished in {steps_taken} steps.")
 print(f"Total Reward: {total_reward:.2f}")
-print(f"Goal Reached: {success}")
+print(f"Goal Reached: {success} | Crashed: {crashed}")
 
 plt.figure(figsize=(10, 10))
 
@@ -113,7 +134,15 @@ plt.scatter(goal_x, goal_y, color="red", s=200, marker="*", label=f"Goal ({goal_
 goal_radius = plt.Circle((goal_x, goal_y), 0.1, color='red', alpha=0.2, label="Success Radius (0.1m)")
 plt.gca().add_patch(goal_radius)
 
-plt.title(f"Unicycle Navigation\nSuccess: {success} | Reward: {total_reward:.1f} | Steps: {steps_taken}")
+# Plot obstacle trajectory
+if obstacle_x_traj:
+    plt.plot(obstacle_x_traj, obstacle_y_traj, color="gray", linestyle="--", alpha=0.5, linewidth=1.5, label="Obstacle Path")
+    obstacle_final_x = obstacle_x_traj[-1]
+    obstacle_final_y = obstacle_y_traj[-1]
+    obstacle_circle = plt.Circle((obstacle_final_x, obstacle_final_y), 0.5, color='red', alpha=0.3, label="Obstacle (r=0.5m)")
+    plt.gca().add_patch(obstacle_circle)
+
+plt.title(f"Unicycle Navigation with Obstacle\nSuccess: {success} | Crashed: {crashed} | Reward: {total_reward:.1f} | Steps: {steps_taken}")
 plt.xlabel("X Coordinate (meters)")
 plt.ylabel("Y Coordinate (meters)")
 plt.axhline(0, color='black', linewidth=0.5, alpha=0.5)

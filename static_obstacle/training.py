@@ -43,7 +43,7 @@ class CriticNetwork(nn.Module):
         x = torch.cat([obs, action], dim=-1)
         return self.net(x)
 
-OBS_DIM = 3 #[theta, rel_goal_x, rel_goal_y]
+OBS_DIM = 5 #[theta, rel_goal_x, rel_goal_y, obs_x, obs_y]
 ACTION_DIM = 2 #[v, omega]
 
 env = GymWrapper(UnicycleSimulator()) 
@@ -93,7 +93,7 @@ collector = SyncDataCollector(
     init_random_frames=1000, 
 )
 
-logger = TensorboardLogger(exp_name="unicycle_sac_vc2")
+logger = TensorboardLogger(exp_name="static_obstacle_v2")
 
 optimizer_actor = torch.optim.Adam(loss_module.actor_network_params.flatten_keys().values(), lr=3e-4)
 optimizer_critic = torch.optim.Adam(loss_module.qvalue_network_params.flatten_keys().values(), lr=3e-4)
@@ -135,23 +135,50 @@ for i, batch in enumerate(collector):
     if total_frames > 0 and total_frames % eval_interval == 0:
         with set_exploration_type(ExplorationType.MODE), torch.no_grad():
             eval_rewards = []
+            successes = 0  
+            crashes = 0    
+            timeouts = 0   
+            
             for _ in range(10):
                 eval_rollout = eval_env.rollout(max_steps=1000, policy=actor)
                 eval_reward = eval_rollout["next", "reward"].sum().item()
                 eval_rewards.append(eval_reward)
+                
+                terminated = eval_rollout["next", "terminated"][-1].item()
+                truncated = eval_rollout["next", "truncated"][-1].item()
+                
+                if terminated:
+                    obs = eval_rollout["next", "observation"][-1]
+                    goal_x = obs[1].item()
+                    goal_y = obs[2].item()
+                    obs_x = obs[3].item()
+                    obs_y = obs[4].item()
+                    
+                    distance_to_goal = np.hypot(goal_x, goal_y)
+                    distance_to_obstacle = np.hypot(obs_x, obs_y)
+                    
+                    if distance_to_obstacle < 0.5:  # crash
+                        crashes += 1
+                    elif distance_to_goal < 0.1:  # goal reached
+                        successes += 1
+                elif truncated:
+                    timeouts += 1
+            
             eval_reward = np.mean(eval_rewards)
             episode_length = eval_rollout.shape[0]
             
-            success = eval_rollout["next", "terminated"][-1].item()
-            
             logger.log_scalar("eval/total_reward", eval_reward, step=total_frames)
             logger.log_scalar("eval/episode_length", episode_length, step=total_frames)
-            print(f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Length: {episode_length} | Success: {success}")
-            # print(f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Length: {episode_length}")
+            logger.log_scalar("eval/success_rate", successes / 10, step=total_frames)
+            logger.log_scalar("eval/crash_rate", crashes / 10, step=total_frames)
+            logger.log_scalar("eval/timeout_rate", timeouts / 10, step=total_frames)
+            
+            print(f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Length: {episode_length}")
+            print(f"  Success: {successes}/10 | Crash: {crashes}/10 | Timeout: {timeouts}/10")
             
     pbar.update(current_frames)
 
 pbar.close()
 
-torch.save(actor.state_dict(), "unicycle_sac_actor.pth")
+torch.save(actor.state_dict(), "static_obstacle.pth")
 print("Training complete. Model saved to unicycle_sac_actor.pth")
