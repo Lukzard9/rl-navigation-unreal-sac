@@ -7,13 +7,13 @@ from gymnasium import spaces
 class UnicycleSimulator(gymnasium.Env):
     metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 10}
 
-    def __init__(self, dt=0.1, goal=(10.0, 10.0, 0.0), render_mode=None):
+    def __init__(self, dt=0.1, render_mode=None):
         super().__init__()
         self.render_mode = render_mode
         self.dt = dt
         
         self.state = [0.0, 0.0, 0.0]  # x, y, theta
-        self.goal = goal # x, y relative to unicycle
+        self.goal = (10.0, 10.0) # x, y relative to unicycle
         
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
         self.observation_space = spaces.Box(
