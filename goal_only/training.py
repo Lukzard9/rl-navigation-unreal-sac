@@ -147,7 +147,6 @@ for i, batch in enumerate(collector):
             logger.log_scalar("eval/total_reward", eval_reward, step=total_frames)
             logger.log_scalar("eval/episode_length", episode_length, step=total_frames)
             print(f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Length: {episode_length} | Success: {success}")
-            # print(f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Length: {episode_length}")
             
     pbar.update(current_frames)
 
