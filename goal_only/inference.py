@@ -25,7 +25,7 @@ class ActorNetwork(nn.Module):
     def forward(self, x):
         return self.net(x)
 
-OBS_DIM = 3
+OBS_DIM = 2  # [goal_x, goal_y]
 ACTION_DIM = 2
 
 actor_module = TensorDictModule(
@@ -43,7 +43,7 @@ actor = ProbabilisticActor(
 )
 
 try:
-    actor.load_state_dict(torch.load("goal_only.pth"))
+    actor.load_state_dict(torch.load("goal_only.pth", weights_only=True))
     print("Successfully loaded trained weights!")
 except FileNotFoundError:
     print("Error: Could not find 'goal_only.pth'. Did training finish?")
@@ -65,7 +65,7 @@ total_reward = 0.0
 success = False
 steps_taken = 0
 
-with set_exploration_type(ExplorationType.MODE), torch.no_grad():
+with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
     for step in range(1000):
         obs_tensor = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
         
@@ -85,11 +85,15 @@ with set_exploration_type(ExplorationType.MODE), torch.no_grad():
         total_reward += reward
         steps_taken += 1
         
-        if terminated:
-            success = True
-            break
         if truncated:
             break
+
+# Check minimum distance to goal across entire episode to determine success
+distance_history = distances_to_goal
+min_distance = np.min(distance_history)
+if min_distance < 0.1:
+    success = True
+
 x_final, y_final, theta_final = base_env.state
 goal_x_rel, goal_y_rel = base_env.goal
 

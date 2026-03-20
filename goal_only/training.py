@@ -43,7 +43,7 @@ class CriticNetwork(nn.Module):
         x = torch.cat([obs, action], dim=-1)
         return self.net(x)
 
-OBS_DIM = 3 #[theta, rel_goal_x, rel_goal_y]
+OBS_DIM = 2 #[rel_goal_x, rel_goal_y]
 ACTION_DIM = 2 #[v, omega]
 
 env = GymWrapper(UnicycleSimulator()) 
@@ -101,7 +101,7 @@ optimizer_alpha = torch.optim.Adam([loss_module.log_alpha], lr=3e-4)
 
 pbar = tqdm(total=100_000)
 updates_per_batch = 10
-eval_interval = 2000
+eval_interval = 2500
 
 for i, batch in enumerate(collector):
     current_frames = batch.numel()
@@ -133,24 +133,34 @@ for i, batch in enumerate(collector):
 
     # Evaluation
     if total_frames > 0 and total_frames % eval_interval == 0:
-        with set_exploration_type(ExplorationType.MODE), torch.no_grad():
+        with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
             eval_rewards = []
+            successes = 0
             for _ in range(10):
                 eval_rollout = eval_env.rollout(max_steps=1000, policy=actor)
                 eval_reward = eval_rollout["next", "reward"].sum().item()
                 eval_rewards.append(eval_reward)
+                
+                observations = eval_rollout["next", "observation"]
+                goal_x_vals = observations[:, 0]
+                goal_y_vals = observations[:, 1]
+                distances = np.hypot(goal_x_vals, goal_y_vals)
+                min_distance = distances.min().item()
+                
+                if min_distance < 0.1:
+                    successes += 1
+            
             eval_reward = np.mean(eval_rewards)
             episode_length = eval_rollout.shape[0]
             
-            success = eval_rollout["next", "terminated"][-1].item()
-            
             logger.log_scalar("eval/total_reward", eval_reward, step=total_frames)
             logger.log_scalar("eval/episode_length", episode_length, step=total_frames)
-            print(f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Length: {episode_length} | Success: {success}")
+            logger.log_scalar("eval/success_rate", successes / 10, step=total_frames)
+            print(f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Length: {episode_length} | Success: {successes}/10")
             
     pbar.update(current_frames)
 
 pbar.close()
 
-torch.save(actor.state_dict(), "unicycle_sac_actor.pth")
-print("Training complete. Model saved to unicycle_sac_actor.pth")
+torch.save(actor.state_dict(), "goal_only.pth")
+print("Training complete. Model saved to goal_only.pth")

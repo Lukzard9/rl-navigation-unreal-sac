@@ -13,12 +13,16 @@ class UnicycleSimulator(gymnasium.Env):
         self.dt = dt
         
         self.state = [0.0, 0.0, 0.0]  # x, y, theta
-        self.goal = (10.0, 10.0) # x, y relative to unicycle
+        self.goal = (2.0, 2.0) # x, y relative to unicycle
         
-        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
+        self.action_space = spaces.Box(
+            low=np.array([-1.0, -1.0], dtype=np.float32), 
+            high=np.array([1.0, 1.0], dtype=np.float32), 
+            dtype=np.float32
+        )
         self.observation_space = spaces.Box(
-            low=np.array([-np.pi, -200, -200]),
-            high=np.array([np.pi, 200, 200]),
+            low=np.array([-200, -200], dtype=np.float32),
+            high=np.array([200, 200], dtype=np.float32),
             dtype=np.float32    
         )
         self.max_steps = 1000
@@ -30,8 +34,8 @@ class UnicycleSimulator(gymnasium.Env):
 
         self.state = [0.0, 0.0, 0.0]
         
-        rx = np.random.uniform(-10.0, 10.0)
-        ry = np.random.uniform(-10.0, 10.0)
+        rx = np.random.uniform(-4.0, 4.0)
+        ry = np.random.uniform(-4.0, 4.0)
         self.goal = (rx, ry)
 
         return self._get_observation(), {}
@@ -43,42 +47,40 @@ class UnicycleSimulator(gymnasium.Env):
         x, y, theta = self.state
         goal_x, goal_y = self.goal
 
-        new_x = x + v * np.cos(theta)* self.dt 
+        # Update unicycle state
+        new_x = x + v * np.cos(theta) * self.dt 
         new_y = y + v * np.sin(theta) * self.dt 
         new_theta = (theta + omega * self.dt + np.pi) % (2 * np.pi) - np.pi
         self.state = [new_x, new_y, new_theta]
 
+        # Update goal position relative to new unicycle state
         dtheta = omega * self.dt
         dx = goal_x - v * self.dt
         new_goal_x =  np.cos(dtheta) * dx + np.sin(dtheta) * goal_y
         new_goal_y = -np.sin(dtheta) * dx + np.cos(dtheta) * goal_y
-        
         self.goal = (new_goal_x, new_goal_y)
 
-        old_distance_to_goal = np.hypot(goal_x, goal_y)
         new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
-        distance_diff = old_distance_to_goal - new_distance_to_goal
         
-        # angle_to_goal = atan2(new_goal_y, new_goal_x)
+        angle_to_goal = atan2(new_goal_y, new_goal_x)
+        orientation_factor = np.cos(angle_to_goal)
 
-        velocity_penalty = 0.5 * (v**2 + 0.2 * omega**2) * np.exp(-new_distance_to_goal)
+        if new_distance_to_goal < 0.1 :
+            reward = 2 + np.exp(-3 * new_distance_to_goal) * (1.0 - abs(v)) * (1.0 - abs(omega))
+        elif new_distance_to_goal <= 1.0: 
+            reward = 1.0 + np.exp(-3 * new_distance_to_goal)
+        else:
+            reward = -0.25 * new_distance_to_goal + orientation_factor
 
-        reward = 10.0 * distance_diff - velocity_penalty - 0.1
-        
-        terminated = False
-        if new_distance_to_goal < 0.1 and (v**2 + omega**2) < 0.01:
-            reward += 100.0
-            terminated = True
-            
+        terminated = False    
         truncated = self.current_step >= self.max_steps
         
         return self._get_observation(), reward, terminated, truncated, self._get_info()
 
     def _get_observation(self):
-        x, y, theta = self.state
         goal_x, goal_y = self.goal
 
-        return np.array([theta, goal_x, goal_y], dtype=np.float32)
+        return np.array([goal_x, goal_y], dtype=np.float32)
     
     def _get_info(self):
         return {
