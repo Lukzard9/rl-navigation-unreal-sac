@@ -109,7 +109,7 @@ collector = SyncDataCollector(
     env,
     actor,
     frames_per_batch=200,
-    total_frames=100_000,
+    total_frames=150_000,
     init_random_frames=1000, 
 )
 
@@ -121,7 +121,7 @@ optimizer_actor = torch.optim.Adam(loss_module.actor_network_params.flatten_keys
 optimizer_critic = torch.optim.Adam(loss_module.qvalue_network_params.flatten_keys().values(), lr=3e-4)
 optimizer_alpha = torch.optim.Adam([loss_module.log_alpha], lr=3e-4)
 
-pbar = tqdm(total=100_000)
+pbar = tqdm(total=150_000)
 updates_per_batch = 10
 eval_interval = 2500
 
