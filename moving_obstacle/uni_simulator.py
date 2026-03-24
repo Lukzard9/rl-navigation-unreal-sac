@@ -16,8 +16,8 @@ class UnicycleSimulator(gymnasium.Env):
         self.goal = (10.0, 10.0)  # x, y relative to unicycle
         self.obstacle = (5.0, 5.0) # x, y relative to unicycle
         self.obstacle_radius = 0.3 
-        self.obstacle_speed = 0.7
-        self.obstacle_max_offset = 1.0
+        self.obstacle_speed = 1.2
+        self.obstacle_max_offset = np.random.uniform(1.0, 1.8)
         self.obstacle_center_world = np.array([5.0, 5.0], dtype=np.float32)
         self.obstacle_world = np.array([5.0, 5.0], dtype=np.float32)
         self.obstacle_perp_unit_world = np.array([0.0, 1.0], dtype=np.float32)
@@ -123,7 +123,7 @@ class UnicycleSimulator(gymnasium.Env):
         # Express obstacle world position in current robot frame.
         dx_obs_world = self.obstacle_world[0] - new_x
         dy_obs_world = self.obstacle_world[1] - new_y
-        new_obs_x = np.cos(new_theta) * dx_obs_world + np.sin(new_theta) * dy_obs_world
+        new_obs_x =  np.cos(new_theta) * dx_obs_world + np.sin(new_theta) * dy_obs_world
         new_obs_y = -np.sin(new_theta) * dx_obs_world + np.cos(new_theta) * dy_obs_world
 
         self.obstacle = (new_obs_x, new_obs_y)
