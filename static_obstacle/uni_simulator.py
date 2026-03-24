@@ -16,6 +16,7 @@ class UnicycleSimulator(gymnasium.Env):
         self.goal = (10.0, 10.0)  # x, y relative to unicycle
         self.obstacle = (5.0, 5.0) # x, y relative to unicycle
         self.obstacle_radius = 0.3 
+        self.max_obstacle_lateral_offset = 1.0
 
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
         
@@ -42,7 +43,23 @@ class UnicycleSimulator(gymnasium.Env):
         self.goal = (rx, ry)
         
         t = np.random.uniform(0.4, 0.7)
-        self.obstacle = (t * rx, t * ry)
+        base_obs_x = t * rx
+        base_obs_y = t * ry
+
+        goal_norm = np.hypot(rx, ry)
+        if goal_norm > 1e-8:
+            perp_x = -ry / goal_norm
+            perp_y = rx / goal_norm
+            lateral_offset = np.random.uniform(
+                -self.max_obstacle_lateral_offset,
+                self.max_obstacle_lateral_offset,
+            )
+            self.obstacle = (
+                base_obs_x + lateral_offset * perp_x,
+                base_obs_y + lateral_offset * perp_y,
+            )
+        else:
+            self.obstacle = (base_obs_x, base_obs_y)
 
         return self._get_observation(), {}
 
@@ -85,16 +102,16 @@ class UnicycleSimulator(gymnasium.Env):
         if new_distance_to_goal < 0.1 :
             reward = 3 + 2 * (1.0 - abs(v)) * (1.0 - abs(omega))
         elif new_distance_to_goal <= 1.0: 
-            reward = 2.0 + np.exp(-3 * new_distance_to_goal)
+            reward = 2 + np.exp(-3 * new_distance_to_goal)
         else:
             reward = -0.25 * new_distance_to_goal + goal_orientation_factor + diff_factor
 
-        terminated = False        
+        terminated = False
         if distance_to_obstacle < self.obstacle_radius: #collision
             reward -= 5000.0
             terminated = True
         elif distance_to_obstacle < 6 * self.obstacle_radius :
-            reward -= 10.0 * np.exp(-5.0 * (distance_to_obstacle - self.obstacle_radius))  
+            reward -= 30.0 * np.exp(-5.0 * (distance_to_obstacle - self.obstacle_radius))  
 
         truncated = self.current_step >= self.max_steps
         
