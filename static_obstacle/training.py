@@ -47,8 +47,7 @@ class CriticNetwork(nn.Module):
 
 OBS_DIM = 4 #[rel_goal_x, rel_goal_y, rel_obs_x, rel_obs_y]
 ACTION_DIM = 2 #[v, omega]
-COLLISION_DISTANCE = 0.6  # 2 * obstacle_radius in UnicycleSimulator
-
+COLLISION_DISTANCE = 0.3 
 
 def get_next_exp_name(log_root="tb_logs", prefix="static_obstacle_v"):
     root = Path(log_root)
