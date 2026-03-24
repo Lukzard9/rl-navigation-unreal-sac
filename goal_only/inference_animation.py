@@ -45,10 +45,10 @@ actor = ProbabilisticActor(
 )
 
 try:
-    actor.load_state_dict(torch.load("goal_only.pth", weights_only=True))
+    actor.load_state_dict(torch.load("final.pth", weights_only=True))
     print("Successfully loaded trained weights!")
 except FileNotFoundError:
-    print("Error: Could not find 'goal_only.pth'. Did training finish?")
+    print("Error: Could not find 'final.pth'. Did training finish?")
     exit()
 
 base_env = UnicycleSimulator()
