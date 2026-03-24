@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from tqdm import tqdm
 
-# Added TransformedEnv and TensorDictPrimer to handle hidden states automatically
+from torchrl.data import UnboundedContinuousTensorSpec
 from torchrl.envs import GymWrapper, TransformedEnv, TensorDictPrimer
 from torchrl.envs.utils import set_exploration_type, ExplorationType
 from torchrl.modules import NormalParamExtractor, TanhNormal, ProbabilisticActor
@@ -109,14 +109,13 @@ def get_next_exp_name(log_root="tb_logs", prefix="static_obstacle_gru_v"):
 
     return f"{prefix}{max_idx + 1}"
 
-# Wrap environments with TensorDictPrimer to auto-initialize recurrent states to zero on reset
 primer = TensorDictPrimer(
-    recurrent_state_a=torch.zeros(HIDDEN_DIM, dtype=torch.float32),
-    recurrent_state_c=torch.zeros(HIDDEN_DIM, dtype=torch.float32)
+    recurrent_state_a=UnboundedContinuousTensorSpec(shape=(HIDDEN_DIM,), dtype=torch.float32),
+    recurrent_state_c=UnboundedContinuousTensorSpec(shape=(HIDDEN_DIM,), dtype=torch.float32)
 )
 
 env = TransformedEnv(GymWrapper(UnicycleSimulator()), primer)
-eval_env = TransformedEnv(GymWrapper(UnicycleSimulator()), primer)
+eval_env = TransformedEnv(GymWrapper(UnicycleSimulator()), primer.clone())
 
 # Notice the updated in_keys and out_keys
 actor_module = TensorDictModule(

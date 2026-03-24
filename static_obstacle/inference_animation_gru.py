@@ -97,8 +97,8 @@ def rel_to_world(robot_x, robot_y, robot_theta, rel_x, rel_y):
     return world_x, world_y
 
 x0, y0, theta0 = base_env.state
-# Unpack the 6 observations
-goal_rel_x0, goal_rel_y0, obs_rel_x0, obs_rel_y0, curr_v, curr_w = obs
+# Unpack the 4 observations
+goal_rel_x0, goal_rel_y0, obs_rel_x0, obs_rel_y0 = obs
 g0x, g0y = rel_to_world(x0, y0, theta0, goal_rel_x0, goal_rel_y0)
 o0x, o0y = rel_to_world(x0, y0, theta0, obs_rel_x0, obs_rel_y0)
 
@@ -157,4 +157,123 @@ with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
         if truncated:
             break
 
-# ... (Keep the rest of the visualization and plotting code exactly the same) ...
+# Fallback success criterion for non-terminated episodes.
+min_distance = np.min(distances_to_goal) if distances_to_goal else np.inf
+if not crash and min_distance < 0.1:
+    success = True
+
+if crash:
+    outcome = "CRASH (FAILURE)"
+elif success:
+    outcome = "SUCCESS"
+else:
+    outcome = "TIMEOUT/FAILURE"
+
+goal_x = goal_world_x[-1]
+goal_y = goal_world_y[-1]
+obstacle_x = obstacle_world_x[-1]
+obstacle_y = obstacle_world_y[-1]
+
+print(f"Episode finished in {steps_taken} steps.")
+print(f"Total Reward: {total_reward:.2f}")
+print(f"Outcome: {outcome}")
+print(f"Goal Reached: {success}")
+print(f"Crash: {crash}")
+print(f"Minimum distance to goal: {min_distance:.3f}")
+
+# Create animation
+fig, ax = plt.subplots(figsize=(10, 10))
+
+# Set up the plot limits
+margin = 2
+all_x = x_trajectory + goal_world_x + obstacle_world_x
+all_y = y_trajectory + goal_world_y + obstacle_world_y
+x_min, x_max = min(all_x) - margin, max(all_x) + margin
+y_min, y_max = min(all_y) - margin, max(all_y) + margin
+ax.set_xlim(x_min, x_max)
+ax.set_ylim(y_min, y_max)
+ax.set_aspect('equal')
+ax.grid(True, linestyle="--", alpha=0.7)
+ax.axhline(0, color='black', linewidth=0.5, alpha=0.5)
+ax.axvline(0, color='black', linewidth=0.5, alpha=0.5)
+ax.set_xlabel("X Coordinate (meters)")
+ax.set_ylabel("Y Coordinate (meters)")
+
+# Plot static elements
+ax.scatter(0, 0, color="green", s=100, label="Start (0,0)", zorder=5)
+ax.scatter(goal_x, goal_y, color="red", s=200, marker="*", label=f"Goal ({goal_x:.2f}, {goal_y:.2f})", zorder=5)
+ax.scatter(obstacle_x, obstacle_y, color="black", s=90, label="Obstacle center", zorder=5)
+
+# Add success radius circle
+goal_radius = Circle((goal_x, goal_y), 0.1, color='red', alpha=0.2)
+ax.add_patch(goal_radius)
+
+# Add collision boundary (termination when robot center enters this circle).
+obstacle_radius = Circle((obstacle_x, obstacle_y), collision_distance, color='black', alpha=0.15)
+ax.add_patch(obstacle_radius)
+
+# Line for trajectory
+line, = ax.plot([], [], label="Unicycle Path", color="blue", linewidth=2)
+
+# Scatter for current position
+position_scatter = ax.scatter([], [], color="orange", s=100, zorder=5)
+
+# Arrow for unicycle orientation
+arrow = None
+
+# Title and text
+title = ax.set_title("")
+info_text = ax.text(0.02, 0.98, "", transform=ax.transAxes, verticalalignment='top',
+                    bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+
+ax.legend(loc='best')
+
+def update(frame):
+    global arrow
+    
+    # Update trajectory line
+    line.set_data(x_trajectory[:frame+1], y_trajectory[:frame+1])
+    
+    # Update position scatter
+    if frame >= 0:
+        position_scatter.set_offsets([[x_trajectory[frame], y_trajectory[frame]]])
+    
+    # Update arrow for orientation
+    if arrow:
+        arrow.remove()
+    
+    arrow_length = 0.3
+    dx = arrow_length * np.cos(theta_trajectory[frame])
+    dy = arrow_length * np.sin(theta_trajectory[frame])
+    arrow = ax.arrow(x_trajectory[frame], y_trajectory[frame], dx, dy, 
+                     head_width=0.15, head_length=0.1, fc='orange', ec='orange', zorder=6)
+    
+    # Update info text
+    metric_idx = max(0, frame - 1)
+    current_distance = distances_to_goal[metric_idx] if metric_idx < len(distances_to_goal) else 0.0
+    current_obstacle_distance = distances_to_obstacle[metric_idx] if metric_idx < len(distances_to_obstacle) else 0.0
+    current_reward = rewards_list[metric_idx] if metric_idx < len(rewards_list) else 0.0
+    current_v = actions_list[metric_idx][0] if metric_idx < len(actions_list) else 0.0
+    current_omega = actions_list[metric_idx][1] if metric_idx < len(actions_list) else 0.0
+    info_text.set_text(
+        f"Step: {frame}\n"
+        f"Outcome: {outcome}\n"
+        f"Distance to Goal: {current_distance:.3f} m\n"
+        f"Distance to Obstacle: {current_obstacle_distance:.3f} m\n"
+        f"Reward: {current_reward:.3f}\n"
+        f"Linear Velocity v: {current_v:.3f}\n"
+        f"Angular Velocity w: {current_omega:.3f}"
+    )
+    
+    # Update title
+    title.set_text(f"Unicycle Navigation with Obstacle - Step {frame}/{len(x_trajectory)-1}")
+    
+    return line, position_scatter, arrow, info_text, title
+
+# Create animation
+num_frames = len(x_trajectory)
+ani = animation.FuncAnimation(fig, update, frames=num_frames, interval=50, 
+                             blit=False, repeat=True)
+
+plt.tight_layout()
+plt.show()
