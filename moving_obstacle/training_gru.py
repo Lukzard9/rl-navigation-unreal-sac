@@ -32,7 +32,6 @@ class ActorNetwork(nn.Module):
             nn.ReLU(),
             nn.Linear(256, hidden_dim)
         )
-        # GRUCell handles step-by-step logic perfectly for naive recurrent SAC
         self.gru = nn.GRUCell(hidden_dim, hidden_dim)
         self.head = nn.Sequential(
             nn.Linear(hidden_dim, 256),
@@ -42,7 +41,6 @@ class ActorNetwork(nn.Module):
         )
 
     def forward(self, obs, rnn_state):
-        # Support unbatched inference gracefully
         is_unbatched = obs.dim() == 1
         if is_unbatched:
             obs = obs.unsqueeze(0)
@@ -117,7 +115,6 @@ primer = TensorDictPrimer(
 env = TransformedEnv(GymWrapper(UnicycleSimulator()), primer)
 eval_env = TransformedEnv(GymWrapper(UnicycleSimulator()), primer.clone())
 
-# Notice the updated in_keys and out_keys
 actor_module = TensorDictModule(
     ActorNetwork(obs_dim=OBS_DIM, action_dim=ACTION_DIM, hidden_dim=HIDDEN_DIM),
     in_keys=["observation", "recurrent_state_a"],

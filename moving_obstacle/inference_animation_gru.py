@@ -66,10 +66,10 @@ actor = ProbabilisticActor(
 
 try:
     # Make sure this matches the filename saved in training.py
-    actor.load_state_dict(torch.load("moving_obstacle_gru.pth", weights_only=True))
+    actor.load_state_dict(torch.load("final_gru.pth", weights_only=True))
     print("Successfully loaded trained weights!")
 except FileNotFoundError:
-    print("Error: Could not find 'moving_obstacle_gru.pth'. Did training finish?")
+    print("Error: Could not find 'final_gru.pth'. Did training finish?")
     exit()
 
 base_env = UnicycleSimulator()
