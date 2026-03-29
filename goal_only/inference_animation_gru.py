@@ -1,0 +1,283 @@
+import torch
+import torch.nn as nn
+import numpy as np
+import re
+import matplotlib.pyplot as plt
+import matplotlib.animation as animation
+from matplotlib.patches import Circle
+
+from torchrl.envs.utils import set_exploration_type, ExplorationType
+from torchrl.modules import NormalParamExtractor, TanhNormal, ProbabilisticActor, GRUModule
+from tensordict.nn import TensorDictModule, TensorDictSequential
+from tensordict import TensorDict
+
+from uni_simulator import UnicycleSimulator
+
+OBS_DIM = 2  # [goal_x, goal_y]
+ACTION_DIM = 2
+HIDDEN_DIM = 128
+
+class FeatureExtractor(nn.Module):
+    def __init__(self, obs_dim, hidden_dim=128):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(obs_dim, 256),
+            nn.ReLU(),
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, hidden_dim)
+        )
+
+    def forward(self, obs):
+        return self.net(obs)
+
+
+class ActorHead(nn.Module):
+    def __init__(self, hidden_dim, action_dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(hidden_dim, 256),
+            nn.ReLU(),
+            nn.Linear(256, 2 * action_dim),
+            NormalParamExtractor(scale_lb=1e-3)
+        )
+
+    def forward(self, features):
+        return self.net(features)
+
+actor_module = TensorDictSequential(
+    TensorDictModule(
+        FeatureExtractor(OBS_DIM, HIDDEN_DIM),
+        in_keys=["observation"], out_keys=["actor_features"]
+    ),
+    GRUModule(
+        input_size=HIDDEN_DIM, hidden_size=HIDDEN_DIM,
+        in_keys=["actor_features", "recurrent_state_a"],
+        out_keys=["actor_features", ("next", "recurrent_state_a")]
+    ),
+    TensorDictModule(
+        ActorHead(HIDDEN_DIM, ACTION_DIM),
+        in_keys=["actor_features"], out_keys=["loc", "scale"]
+    )
+)
+
+actor = ProbabilisticActor(
+    module=actor_module,
+    in_keys=["loc", "scale"],
+    out_keys=["action"],
+    distribution_class=TanhNormal,
+    default_interaction_type=ExplorationType.RANDOM
+)
+
+def remap_legacy_actor_keys(state_dict):
+    """Map legacy actor checkpoint keys to current inference model keys."""
+    remapped = {}
+    for key, value in state_dict.items():
+        new_key = key
+
+        new_key = new_key.replace("module.0.module.feature.", "module.0.module.0.module.net.")
+        new_key = new_key.replace("module.0.module.gru.", "module.0.module.1.gru.")
+        new_key = new_key.replace("module.0.module.head.", "module.0.module.2.module.net.")
+
+        new_key = re.sub(r"\\.gru\\.weight_ih(?!_l0)", ".gru.weight_ih_l0", new_key)
+        new_key = re.sub(r"\\.gru\\.weight_hh(?!_l0)", ".gru.weight_hh_l0", new_key)
+        new_key = re.sub(r"\\.gru\\.bias_ih(?!_l0)", ".gru.bias_ih_l0", new_key)
+        new_key = re.sub(r"\\.gru\\.bias_hh(?!_l0)", ".gru.bias_hh_l0", new_key)
+
+        remapped[new_key] = value
+    return remapped
+
+
+try:
+    checkpoint = torch.load("goal_only_gru.pth", weights_only=True)
+    try:
+        actor.load_state_dict(checkpoint)
+    except RuntimeError:
+        actor.load_state_dict(remap_legacy_actor_keys(checkpoint))
+    print("Successfully loaded trained weights!")
+except FileNotFoundError:
+    print("Error: Could not find 'goal_only_gru.pth'. Did training finish?")
+    exit()
+
+base_env = UnicycleSimulator()
+
+print("Starting inference episode...")
+
+x_trajectory, y_trajectory, theta_trajectory = [], [], []
+goal_world_x, goal_world_y = [], []
+rewards_list, distances_to_goal, actions_list = [], [], []
+
+obs, _ = base_env.reset()
+total_reward = 0.0
+success = False
+steps_taken = 0
+
+# Initialize hidden state to zeros (matching TensorDictPrimer shape from training)
+rnn_state = torch.zeros(1, 1, HIDDEN_DIM, dtype=torch.float32)
+
+def rel_to_world(robot_x, robot_y, robot_theta, rel_x, rel_y):
+    world_x = robot_x + rel_x * np.cos(robot_theta) - rel_y * np.sin(robot_theta)
+    world_y = robot_y + rel_x * np.sin(robot_theta) + rel_y * np.cos(robot_theta)
+    return world_x, world_y
+
+x0, y0, theta0 = base_env.state
+# Unpack the 2 observations
+goal_rel_x0, goal_rel_y0 = obs
+g0x, g0y = rel_to_world(x0, y0, theta0, goal_rel_x0, goal_rel_y0)
+
+x_trajectory.append(x0)
+y_trajectory.append(y0)
+theta_trajectory.append(theta0)
+goal_world_x.append(g0x)
+goal_world_y.append(g0y)
+
+with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
+    for step in range(1000):
+        obs_tensor = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
+        is_init = torch.tensor([[step == 0]], dtype=torch.bool)
+        
+        # Pass both observation and the hidden state into the TensorDict
+        actor_input = TensorDict({
+            "observation": obs_tensor,
+            "recurrent_state_a": rnn_state,
+            "is_init": is_init
+        }, batch_size=[1])
+        
+        actor_output = actor(actor_input)
+        action = actor_output["action"].squeeze(0).numpy()
+        
+        # Extract the next hidden state to use in the next loop iteration
+        rnn_state = actor_output[("next", "recurrent_state_a")]
+        
+        obs, reward, terminated, truncated, info = base_env.step(action)
+        
+        x, y, theta = base_env.state
+        # Unpack the 2 observations
+        goal_rel_x, goal_rel_y = obs
+        
+        goal_x_world, goal_y_world = rel_to_world(x, y, theta, goal_rel_x, goal_rel_y)
+
+        x_trajectory.append(x)
+        y_trajectory.append(y)
+        theta_trajectory.append(theta)
+        goal_world_x.append(goal_x_world)
+        goal_world_y.append(goal_y_world)
+
+        rewards_list.append(reward)
+        distances_to_goal.append(info["distance_to_goal"])
+        actions_list.append(action)
+        
+        total_reward += reward
+        steps_taken += 1
+        
+        if truncated:
+            break
+
+# Fallback success criterion for non-terminated episodes.
+min_distance = np.min(distances_to_goal) if distances_to_goal else np.inf
+if min_distance < 0.1:
+    success = True
+
+if success:
+    outcome = "SUCCESS"
+else:
+    outcome = "TIMEOUT/FAILURE"
+
+goal_x = goal_world_x[-1]
+goal_y = goal_world_y[-1]
+
+print(f"Episode finished in {steps_taken} steps.")
+print(f"Total Reward: {total_reward:.2f}")
+print(f"Outcome: {outcome}")
+print(f"Goal Reached: {success}")
+print(f"Minimum distance to goal: {min_distance:.3f}")
+
+# Create animation
+fig, ax = plt.subplots(figsize=(10, 10))
+
+# Set up the plot limits
+margin = 2
+all_x = x_trajectory + goal_world_x
+all_y = y_trajectory + goal_world_y
+x_min, x_max = min(all_x) - margin, max(all_x) + margin
+y_min, y_max = min(all_y) - margin, max(all_y) + margin
+ax.set_xlim(x_min, x_max)
+ax.set_ylim(y_min, y_max)
+ax.set_aspect('equal')
+ax.grid(True, linestyle="--", alpha=0.7)
+ax.axhline(0, color='black', linewidth=0.5, alpha=0.5)
+ax.axvline(0, color='black', linewidth=0.5, alpha=0.5)
+ax.set_xlabel("X Coordinate (meters)")
+ax.set_ylabel("Y Coordinate (meters)")
+
+# Plot static elements
+ax.scatter(0, 0, color="green", s=100, label="Start (0,0)", zorder=5)
+ax.scatter(goal_x, goal_y, color="red", s=200, marker="*", label=f"Goal ({goal_x:.2f}, {goal_y:.2f})", zorder=5)
+
+# Add success radius circle
+goal_radius = Circle((goal_x, goal_y), 0.1, color='red', alpha=0.2)
+ax.add_patch(goal_radius)
+
+# Line for trajectory
+line, = ax.plot([], [], label="Unicycle Path", color="blue", linewidth=2)
+
+# Scatter for current position
+position_scatter = ax.scatter([], [], color="orange", s=100, zorder=5)
+
+# Arrow for unicycle orientation
+arrow = None
+
+# Title and text
+title = ax.set_title("")
+info_text = ax.text(0.02, 0.98, "", transform=ax.transAxes, verticalalignment='top',
+                    bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+
+ax.legend(loc='best')
+
+def update(frame):
+    global arrow
+    
+    # Update trajectory line
+    line.set_data(x_trajectory[:frame+1], y_trajectory[:frame+1])
+    
+    # Update position scatter
+    if frame >= 0:
+        position_scatter.set_offsets([[x_trajectory[frame], y_trajectory[frame]]])
+    
+    # Update arrow for orientation
+    if arrow:
+        arrow.remove()
+    
+    arrow_length = 0.3
+    dx = arrow_length * np.cos(theta_trajectory[frame])
+    dy = arrow_length * np.sin(theta_trajectory[frame])
+    arrow = ax.arrow(x_trajectory[frame], y_trajectory[frame], dx, dy, 
+                     head_width=0.15, head_length=0.1, fc='orange', ec='orange', zorder=6)
+    
+    # Update info text
+    metric_idx = max(0, frame - 1)
+    current_distance = distances_to_goal[metric_idx] if metric_idx < len(distances_to_goal) else 0.0
+    current_reward = rewards_list[metric_idx] if metric_idx < len(rewards_list) else 0.0
+    current_v = actions_list[metric_idx][0] if metric_idx < len(actions_list) else 0.0
+    current_omega = actions_list[metric_idx][1] if metric_idx < len(actions_list) else 0.0
+    info_text.set_text(
+        f"Step: {frame}\n"
+        f"Outcome: {outcome}\n"
+        f"Distance to Goal: {current_distance:.3f} m\n"
+        f"Reward: {current_reward:.3f}\n"
+        f"Linear Velocity v: {current_v:.3f}\n"
+        f"Angular Velocity w: {current_omega:.3f}"
+    )
+    
+    # Update title
+    title.set_text(f"Unicycle Goal Navigation - Step {frame}/{len(x_trajectory)-1}")
+    
+    return line, position_scatter, arrow, info_text, title
+
+# Create animation
+num_frames = len(x_trajectory)
+ani = animation.FuncAnimation(fig, update, frames=num_frames, interval=50, 
+                             blit=False, repeat=True)
+
+plt.tight_layout()
+plt.show()
