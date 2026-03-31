@@ -89,14 +89,14 @@ def remap_legacy_actor_keys(state_dict):
 
 
 try:
-    checkpoint = torch.load("goal_only_gru.pth", weights_only=True)
+    checkpoint = torch.load("final_gru.pth", weights_only=True)
     try:
         actor.load_state_dict(checkpoint)
     except RuntimeError:
         actor.load_state_dict(remap_legacy_actor_keys(checkpoint))
     print("Successfully loaded trained weights!")
 except FileNotFoundError:
-    print("Error: Could not find 'goal_only_gru.pth'. Did training finish?")
+    print("Error: Could not find 'final_gru.pth'. Did training finish?")
     exit()
 
 base_env = UnicycleSimulator()
