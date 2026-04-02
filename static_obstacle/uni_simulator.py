@@ -16,7 +16,7 @@ class UnicycleSimulator(gymnasium.Env):
         self.goal = (10.0, 10.0)  # x, y relative to unicycle
         self.obstacle = (5.0, 5.0) # x, y relative to unicycle
         self.obstacle_radius = 0.3 
-        self.max_obstacle_lateral_offset = 1.0
+        self.max_obstacle_lateral_offset = 0.5
 
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
         
@@ -92,7 +92,7 @@ class UnicycleSimulator(gymnasium.Env):
 
         old_distance_to_goal = np.hypot(goal_x, goal_y)
         new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
-        diff_factor = 1 if new_distance_to_goal < old_distance_to_goal else -1
+        distance_factor = (old_distance_to_goal - new_distance_to_goal) * 50
 
         angle_to_goal = atan2(new_goal_y, new_goal_x)
         goal_orientation_factor = np.cos(angle_to_goal)
@@ -100,19 +100,18 @@ class UnicycleSimulator(gymnasium.Env):
         distance_to_obstacle = np.hypot(new_obs_x, new_obs_y)
 
         if new_distance_to_goal < 0.1 :
-            reward = 3 + 2 * (1.0 - abs(v)) * (1.0 - abs(omega))
-        elif new_distance_to_goal <= 1.0: 
-            reward = 2 + np.exp(-3 * new_distance_to_goal)
+            reward = 4.0 + 2.0 * (1.2 - abs(v)) * (1.2 - abs(omega))
         else:
-            reward = -0.25 * new_distance_to_goal + goal_orientation_factor + diff_factor
+            reward = -1.0 * new_distance_to_goal + 2.0 * np.exp(-3 * new_distance_to_goal) + goal_orientation_factor + distance_factor
+
+        reward -= 5.0 * np.exp(-1.5 * (distance_to_obstacle - self.obstacle_radius))
 
         terminated = False
         if distance_to_obstacle < self.obstacle_radius: #collision
-            reward -= 5000.0
-            terminated = True
-        elif distance_to_obstacle < 6 * self.obstacle_radius :
-            reward -= 30.0 * np.exp(-5.0 * (distance_to_obstacle - self.obstacle_radius))  
+            reward -= 20.0
+            terminated = True 
 
+        reward = reward / 10.0
         truncated = self.current_step >= self.max_steps
         
         return self._get_observation(), reward, terminated, truncated, self._get_info()
