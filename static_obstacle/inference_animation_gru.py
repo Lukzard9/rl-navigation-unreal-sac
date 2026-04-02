@@ -1,13 +1,14 @@
 import torch
 import torch.nn as nn
 import numpy as np
+import re
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 from matplotlib.patches import Circle
 
 from torchrl.envs.utils import set_exploration_type, ExplorationType
-from torchrl.modules import NormalParamExtractor, TanhNormal, ProbabilisticActor
-from tensordict.nn import TensorDictModule
+from torchrl.modules import NormalParamExtractor, TanhNormal, ProbabilisticActor, GRUModule
+from tensordict.nn import TensorDictModule, TensorDictSequential
 from tensordict import TensorDict
 
 from uni_simulator import UnicycleSimulator
@@ -16,44 +17,48 @@ OBS_DIM = 4  # [goal_x, goal_y, obs_x, obs_y]
 ACTION_DIM = 2
 HIDDEN_DIM = 128
 
-class ActorNetwork(nn.Module):
-    def __init__(self, obs_dim, action_dim, hidden_dim=128):
+class FeatureExtractor(nn.Module):
+    def __init__(self, obs_dim, hidden_dim=128):
         super().__init__()
-        self.hidden_dim = hidden_dim
-        self.feature = nn.Sequential(
+        self.net = nn.Sequential(
             nn.Linear(obs_dim, 256),
+            nn.ReLU(),
+            nn.Linear(256, 256),
             nn.ReLU(),
             nn.Linear(256, hidden_dim)
         )
-        self.gru = nn.GRUCell(hidden_dim, hidden_dim)
-        self.head = nn.Sequential(
+
+    def forward(self, obs):
+        return self.net(obs)
+
+
+class ActorHead(nn.Module):
+    def __init__(self, hidden_dim, action_dim):
+        super().__init__()
+        self.net = nn.Sequential(
             nn.Linear(hidden_dim, 256),
             nn.ReLU(),
             nn.Linear(256, 2 * action_dim),
-            NormalParamExtractor() 
+            NormalParamExtractor(scale_lb=1e-3)
         )
 
-    def forward(self, obs, rnn_state):
-        is_unbatched = obs.dim() == 1
-        if is_unbatched:
-            obs = obs.unsqueeze(0)
-            rnn_state = rnn_state.unsqueeze(0)
-            
-        feat = self.feature(obs)
-        next_rnn_state = self.gru(feat, rnn_state)
-        loc, scale = self.head(next_rnn_state)
-        
-        if is_unbatched:
-            loc = loc.squeeze(0)
-            scale = scale.squeeze(0)
-            next_rnn_state = next_rnn_state.squeeze(0)
-            
-        return loc, scale, next_rnn_state
+    def forward(self, features):
+        return self.net(features)
 
-actor_module = TensorDictModule(
-    ActorNetwork(obs_dim=OBS_DIM, action_dim=ACTION_DIM, hidden_dim=HIDDEN_DIM),
-    in_keys=["observation", "recurrent_state_a"],
-    out_keys=["loc", "scale", ("next", "recurrent_state_a")]
+actor_module = TensorDictSequential(
+    TensorDictModule(
+        FeatureExtractor(OBS_DIM, HIDDEN_DIM),
+        in_keys=["observation"], out_keys=["actor_features"]
+    ),
+    GRUModule(
+        input_size=HIDDEN_DIM, hidden_size=HIDDEN_DIM,
+        in_keys=["actor_features", "recurrent_state_a"],
+        out_keys=["actor_features", ("next", "recurrent_state_a")]
+    ),
+    TensorDictModule(
+        ActorHead(HIDDEN_DIM, ACTION_DIM),
+        in_keys=["actor_features"], out_keys=["loc", "scale"]
+    )
 )
 
 actor = ProbabilisticActor(
@@ -64,9 +69,31 @@ actor = ProbabilisticActor(
     default_interaction_type=ExplorationType.RANDOM
 )
 
+def remap_legacy_actor_keys(state_dict):
+    """Map legacy actor checkpoint keys to current inference model keys."""
+    remapped = {}
+    for key, value in state_dict.items():
+        new_key = key
+
+        new_key = new_key.replace("module.0.module.feature.", "module.0.module.0.module.net.")
+        new_key = new_key.replace("module.0.module.gru.", "module.0.module.1.gru.")
+        new_key = new_key.replace("module.0.module.head.", "module.0.module.2.module.net.")
+
+        new_key = re.sub(r"\\.gru\\.weight_ih(?!_l0)", ".gru.weight_ih_l0", new_key)
+        new_key = re.sub(r"\\.gru\\.weight_hh(?!_l0)", ".gru.weight_hh_l0", new_key)
+        new_key = re.sub(r"\\.gru\\.bias_ih(?!_l0)", ".gru.bias_ih_l0", new_key)
+        new_key = re.sub(r"\\.gru\\.bias_hh(?!_l0)", ".gru.bias_hh_l0", new_key)
+
+        remapped[new_key] = value
+    return remapped
+
+
 try:
-    # Make sure this matches the filename saved in training.py
-    actor.load_state_dict(torch.load("static_obstacle_gru.pth", weights_only=True))
+    checkpoint = torch.load("static_obstacle_gru.pth", weights_only=True)
+    try:
+        actor.load_state_dict(checkpoint)
+    except RuntimeError:
+        actor.load_state_dict(remap_legacy_actor_keys(checkpoint))
     print("Successfully loaded trained weights!")
 except FileNotFoundError:
     print("Error: Could not find 'static_obstacle_gru.pth'. Did training finish?")
@@ -88,8 +115,8 @@ success = False
 crash = False
 steps_taken = 0
 
-# Initialize hidden state to zeros (matching the primer from training)
-rnn_state = torch.zeros(1, HIDDEN_DIM, dtype=torch.float32)
+# Initialize hidden state to zeros (matching TensorDictPrimer shape from training)
+rnn_state = torch.zeros(1, 1, HIDDEN_DIM, dtype=torch.float32)
 
 def rel_to_world(robot_x, robot_y, robot_theta, rel_x, rel_y):
     world_x = robot_x + rel_x * np.cos(robot_theta) - rel_y * np.sin(robot_theta)
@@ -113,11 +140,13 @@ obstacle_world_y.append(o0y)
 with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
     for step in range(1000):
         obs_tensor = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
+        is_init = torch.tensor([[step == 0]], dtype=torch.bool)
         
         # Pass both observation and the hidden state into the TensorDict
         actor_input = TensorDict({
             "observation": obs_tensor,
-            "recurrent_state_a": rnn_state
+            "recurrent_state_a": rnn_state,
+            "is_init": is_init
         }, batch_size=[1])
         
         actor_output = actor(actor_input)
