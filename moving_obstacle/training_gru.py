@@ -5,16 +5,17 @@ import re
 from pathlib import Path
 from tqdm import tqdm
 
-from torchrl.data import UnboundedContinuousTensorSpec
-from torchrl.envs import GymWrapper, TransformedEnv, TensorDictPrimer
+from torchrl.data import UnboundedContinuous
+from torchrl.envs import GymWrapper, TransformedEnv, TensorDictPrimer, InitTracker
 from torchrl.envs.utils import set_exploration_type, ExplorationType
-from torchrl.modules import NormalParamExtractor, TanhNormal, ProbabilisticActor
-from tensordict.nn import TensorDictModule
+from torchrl.modules import NormalParamExtractor, TanhNormal, ProbabilisticActor, GRUModule
+from tensordict.nn import TensorDictModule, TensorDictSequential
 from torchrl.objectives import SACLoss, SoftUpdate
-from torchrl.collectors import SyncDataCollector
+from torchrl.collectors import Collector
 from torchrl.data import ReplayBuffer, LazyMemmapStorage
-from torchrl.data.replay_buffers.samplers import RandomSampler
+from torchrl.data.replay_buffers.samplers import SliceSampler
 from torchrl.record.loggers.tensorboard import TensorboardLogger
+from torch.optim.lr_scheduler import CosineAnnealingLR
 
 from uni_simulator import UnicycleSimulator
 
@@ -22,74 +23,59 @@ OBS_DIM = 4 #[rel_goal_x, rel_goal_y, rel_obs_x, rel_obs_y]
 ACTION_DIM = 2 #[v, omega]
 COLLISION_DISTANCE = 0.3
 HIDDEN_DIM = 128 # Size of the GRU hidden state
+SEQ_LEN = 16
+BURN_IN_LEN = 4
 
-class ActorNetwork(nn.Module):
-    def __init__(self, obs_dim, action_dim, hidden_dim=128):
+class ActorFeatureExtractor(nn.Module):
+    def __init__(self, obs_dim, hidden_dim=HIDDEN_DIM):
         super().__init__()
-        self.hidden_dim = hidden_dim
-        self.feature = nn.Sequential(
+        self.net = nn.Sequential(
             nn.Linear(obs_dim, 256),
             nn.ReLU(),
-            nn.Linear(256, hidden_dim)
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, hidden_dim),
+            nn.LayerNorm(hidden_dim)
         )
-        self.gru = nn.GRUCell(hidden_dim, hidden_dim)
-        self.head = nn.Sequential(
+    def forward(self, obs):
+        return self.net(obs)
+
+class ActorHead(nn.Module):
+    def __init__(self, hidden_dim=HIDDEN_DIM, action_dim=ACTION_DIM):
+        super().__init__()
+        self.net = nn.Sequential(
             nn.Linear(hidden_dim, 256),
             nn.ReLU(),
             nn.Linear(256, 2 * action_dim),
-            NormalParamExtractor() 
+            NormalParamExtractor(scale_lb=1e-4) 
         )
+    def forward(self, features):
+        return self.net(features)
 
-    def forward(self, obs, rnn_state):
-        is_unbatched = obs.dim() == 1
-        if is_unbatched:
-            obs = obs.unsqueeze(0)
-            rnn_state = rnn_state.unsqueeze(0)
-            
-        feat = self.feature(obs)
-        next_rnn_state = self.gru(feat, rnn_state)
-        loc, scale = self.head(next_rnn_state)
-        
-        if is_unbatched:
-            loc = loc.squeeze(0)
-            scale = scale.squeeze(0)
-            next_rnn_state = next_rnn_state.squeeze(0)
-            
-        return loc, scale, next_rnn_state
-
-class CriticNetwork(nn.Module):
-    def __init__(self, obs_dim, action_dim, hidden_dim=128):
+class CriticFeatureExtractor(nn.Module):
+    def __init__(self, obs_dim=OBS_DIM, action_dim=ACTION_DIM, hidden_dim=HIDDEN_DIM):
         super().__init__()
-        self.hidden_dim = hidden_dim
-        self.feature = nn.Sequential(
+        self.net = nn.Sequential(
             nn.Linear(obs_dim + action_dim, 256),
             nn.ReLU(),
-            nn.Linear(256, hidden_dim)
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, hidden_dim),
+            nn.LayerNorm(hidden_dim)
         )
-        self.gru = nn.GRUCell(hidden_dim, hidden_dim)
-        self.head = nn.Sequential(
+    def forward(self, obs, action):
+        return self.net(torch.cat([obs, action], dim=-1))
+
+class CriticHead(nn.Module):
+    def __init__(self, hidden_dim=HIDDEN_DIM):
+        super().__init__()
+        self.net = nn.Sequential(
             nn.Linear(hidden_dim, 256),
             nn.ReLU(),
             nn.Linear(256, 1)
         )
-
-    def forward(self, obs, action, rnn_state):
-        is_unbatched = obs.dim() == 1
-        if is_unbatched:
-            obs = obs.unsqueeze(0)
-            action = action.unsqueeze(0)
-            rnn_state = rnn_state.unsqueeze(0)
-            
-        x = torch.cat([obs, action], dim=-1)
-        feat = self.feature(x)
-        next_rnn_state = self.gru(feat, rnn_state)
-        q_val = self.head(next_rnn_state)
-        
-        if is_unbatched:
-            q_val = q_val.squeeze(0)
-            next_rnn_state = next_rnn_state.squeeze(0)
-            
-        return q_val, next_rnn_state
+    def forward(self, features):
+        return self.net(features)
 
 def get_next_exp_name(log_root="tb_logs", prefix="moving_obstacle_gru_v"):
     root = Path(log_root)
@@ -108,17 +94,37 @@ def get_next_exp_name(log_root="tb_logs", prefix="moving_obstacle_gru_v"):
     return f"{prefix}{max_idx + 1}"
 
 primer = TensorDictPrimer(
-    recurrent_state_a=UnboundedContinuousTensorSpec(shape=(HIDDEN_DIM,), dtype=torch.float32),
-    recurrent_state_c=UnboundedContinuousTensorSpec(shape=(HIDDEN_DIM,), dtype=torch.float32)
+    recurrent_state_a=UnboundedContinuous(shape=(1, HIDDEN_DIM), dtype=torch.float32),
+    recurrent_state_c=UnboundedContinuous(shape=(1, HIDDEN_DIM), dtype=torch.float32)
 )
 
-env = TransformedEnv(GymWrapper(UnicycleSimulator()), primer)
-eval_env = TransformedEnv(GymWrapper(UnicycleSimulator()), primer.clone())
+env = TransformedEnv(
+    GymWrapper(UnicycleSimulator()), 
+    InitTracker(),
+    primer
+)
 
-actor_module = TensorDictModule(
-    ActorNetwork(obs_dim=OBS_DIM, action_dim=ACTION_DIM, hidden_dim=HIDDEN_DIM),
-    in_keys=["observation", "recurrent_state_a"],
-    out_keys=["loc", "scale", ("next", "recurrent_state_a")]
+eval_env = TransformedEnv(
+    GymWrapper(UnicycleSimulator()), 
+    InitTracker(),
+    primer.clone()
+)
+
+
+actor_module = TensorDictSequential(
+    TensorDictModule(
+        ActorFeatureExtractor(OBS_DIM, HIDDEN_DIM), 
+        in_keys=["observation"], out_keys=["actor_features"]
+    ),
+    GRUModule(
+        input_size=HIDDEN_DIM, hidden_size=HIDDEN_DIM, 
+        in_keys=["actor_features", "recurrent_state_a"], 
+        out_keys=["actor_features", ("next", "recurrent_state_a")]
+    ),
+    TensorDictModule(
+        ActorHead(HIDDEN_DIM, ACTION_DIM), 
+        in_keys=["actor_features"], out_keys=["loc", "scale"]
+    )
 )
 
 actor = ProbabilisticActor(
@@ -129,10 +135,20 @@ actor = ProbabilisticActor(
     default_interaction_type=ExplorationType.RANDOM
 )
 
-critic_module = TensorDictModule(
-    CriticNetwork(obs_dim=OBS_DIM, action_dim=ACTION_DIM, hidden_dim=HIDDEN_DIM),
-    in_keys=["observation", "action", "recurrent_state_c"],
-    out_keys=["state_action_value", ("next", "recurrent_state_c")]
+critic_module = TensorDictSequential(
+    TensorDictModule(
+        CriticFeatureExtractor(OBS_DIM, ACTION_DIM, HIDDEN_DIM), 
+        in_keys=["observation", "action"], out_keys=["critic_features"]
+    ),
+    GRUModule(
+        input_size=HIDDEN_DIM, hidden_size=HIDDEN_DIM, 
+        in_keys=["critic_features", "recurrent_state_c"], 
+        out_keys=["critic_features", ("next", "recurrent_state_c")]
+    ),
+    TensorDictModule(
+        CriticHead(HIDDEN_DIM), 
+        in_keys=["critic_features"], out_keys=["state_action_value"]
+    )
 )
 
 loss_module = SACLoss(
@@ -140,22 +156,28 @@ loss_module = SACLoss(
     qvalue_network=critic_module,
     num_qvalue_nets=2,
     loss_function="smooth_l1",
-    target_entropy=-2.0
+    target_entropy=-2.0,
+    deactivate_vmap=True
 )
 
 target_updater = SoftUpdate(loss_module, eps=0.99)
 
 replay_buffer = ReplayBuffer(
     storage=LazyMemmapStorage(max_size=1_000_000),
-    sampler=RandomSampler(),
-    batch_size=256
+    sampler=SliceSampler(
+        slice_len=SEQ_LEN,
+        end_key=("next", "terminated"),
+        truncated_key=("next", "truncated"),
+        strict_length=True 
+    ),
+    batch_size=1024
 )
 
-collector = SyncDataCollector(
+collector = Collector(
     env,
     actor,
-    frames_per_batch=200,
-    total_frames=150_000,
+    frames_per_batch=500,
+    total_frames=300_000,
     init_random_frames=1000, 
 )
 
@@ -167,21 +189,60 @@ optimizer_actor = torch.optim.Adam(loss_module.actor_network_params.flatten_keys
 optimizer_critic = torch.optim.Adam(loss_module.qvalue_network_params.flatten_keys().values(), lr=3e-4)
 optimizer_alpha = torch.optim.Adam([loss_module.log_alpha], lr=3e-4)
 
-pbar = tqdm(total=150_000)
-updates_per_batch = 10
-eval_interval = 2500
+total_batches = 300_000 // 500 # total_frames // frames_per_batch
+total_updates = total_batches * 30 # x * updates_per_batch
+
+scheduler_actor = CosineAnnealingLR(optimizer_actor, T_max=total_updates, eta_min=3e-5) #1e-5
+scheduler_critic = CosineAnnealingLR(optimizer_critic, T_max=total_updates, eta_min=3e-5)
+scheduler_alpha = CosineAnnealingLR(optimizer_alpha, T_max=total_updates, eta_min=3e-5)
+
+pbar = tqdm(total=300_000)
+updates_per_batch = 30
+eval_interval = 20_000
+total_frames = 0
 
 for i, batch in enumerate(collector):
     current_frames = batch.numel()
-    total_frames = i * 200
+    total_frames += current_frames
     
     replay_buffer.extend(batch)
     
     if len(replay_buffer) >= 1_000:
         for _ in range(updates_per_batch):
-            sampled_tensordict = replay_buffer.sample()
-            loss_dict = loss_module(sampled_tensordict)
             
+            # 1. Sample a sequence batch from the replay buffer
+            sampled_batch = replay_buffer.sample()
+            
+            # 2. Reshape from 1D [batch_size] to 2D [num_sequences, seq_len]
+            sampled_batch = sampled_batch.reshape(-1, SEQ_LEN)
+            
+            # 3. Split the batch into burn-in and training sequences
+            burn_in_td = sampled_batch[:, :BURN_IN_LEN]
+            train_td = sampled_batch[:, BURN_IN_LEN:]
+            
+            # 4. Unroll the burn-in phase without gradients to acquire fresh recurrent states
+            with torch.no_grad():
+                actor_module(burn_in_td)
+                critic_module(burn_in_td)
+            
+            # 5. Initialize recurrent states for train_td and inject burn-in outputs
+            b_size, train_len = train_td.shape
+            
+            # Create zeroed tensors for the sequence (matching the shape expected by GRUModule)
+            rs_a = torch.zeros(b_size, train_len, 1, HIDDEN_DIM, device=sampled_batch.device)
+            rs_c = torch.zeros(b_size, train_len, 1, HIDDEN_DIM, device=sampled_batch.device)
+            
+            # Inject the final hidden states from the burn-in phase to step 0
+            rs_a[:, 0] = burn_in_td["next", "recurrent_state_a"][:, -1].clone()
+            rs_c[:, 0] = burn_in_td["next", "recurrent_state_c"][:, -1].clone()
+            
+            # Set them into the TensorDict
+            train_td.set("recurrent_state_a", rs_a)
+            train_td.set("recurrent_state_c", rs_c)
+
+            # 6. Compute the SAC loss strictly on the training sequence
+            loss_dict = loss_module(train_td)
+
             optimizer_critic.zero_grad()
             optimizer_actor.zero_grad()
             optimizer_alpha.zero_grad()
@@ -189,9 +250,15 @@ for i, batch in enumerate(collector):
             total_loss = loss_dict["loss_qvalue"] + loss_dict["loss_actor"] + loss_dict["loss_alpha"]
             total_loss.backward()
             
+            torch.nn.utils.clip_grad_norm_(loss_module.parameters(), max_norm=1.0)
+            
             optimizer_critic.step()
             optimizer_actor.step()
             optimizer_alpha.step()
+
+            scheduler_critic.step()
+            scheduler_actor.step()
+            scheduler_alpha.step()
             
             target_updater.step()
             
@@ -218,9 +285,11 @@ for i, batch in enumerate(collector):
                 goal_y_vals = observations[:, 1]
                 obs_x_vals = observations[:, 2]
                 obs_y_vals = observations[:, 3]
-                distances = np.hypot(goal_x_vals, goal_y_vals)
-                obstacle_distances = np.hypot(obs_x_vals, obs_y_vals)
+                
+                distances = torch.hypot(goal_x_vals, goal_y_vals)
+                obstacle_distances = torch.hypot(obs_x_vals, obs_y_vals)
                 min_distance = distances.min().item()
+                
                 terminated = eval_rollout["next", "terminated"][-1].item()
                 truncated = eval_rollout["next", "truncated"][-1].item()
                 crashed = bool(terminated and obstacle_distances[-1].item() < COLLISION_DISTANCE)
@@ -246,10 +315,11 @@ for i, batch in enumerate(collector):
                 f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Avg Length: {episode_length:.1f}"
                 f" | Success: {successes}/10 | Crash: {crashes}/10 | Timeout: {timeouts}/10"
             )
-            
+    if total_frames % 100_000 == 0:
+        torch.save(actor.state_dict(), f"moving_obstacle_gru_{total_frames}.pth")            
     pbar.update(current_frames)
 
 pbar.close()
 
-torch.save(actor.state_dict(), "moving_obstacle_gru.pth")
-print("Training complete. Model saved to moving_obstacle_gru.pth")
+# torch.save(actor.state_dict(), "moving_obstacle_gru.pth")
+# print("Training complete. Model saved to moving_obstacle_gru.pth")
