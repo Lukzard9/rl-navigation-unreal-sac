@@ -45,15 +45,15 @@ class UnicycleSimulator(gymnasium.Env):
         self.current_v = 0.0
         self.current_omega = 0.0
 
-        rx = np.random.uniform(2, 4.0)
-        ry = np.random.uniform(2, 4.0)
+        rx = np.random.uniform(3, 4.0)
+        ry = np.random.uniform(3, 4.0)
         if np.random.rand() < 0.5:
             rx = -rx
         if np.random.rand() < 0.5:
             ry = -ry
         self.goal = (rx, ry)
         
-        t = np.random.uniform(0.4, 0.7)
+        t = np.random.uniform(0.4, 0.6)
         spawn = np.array([t * rx, t * ry], dtype=np.float32)
         self.obstacle_center_world = spawn.copy()
         
