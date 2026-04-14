@@ -20,7 +20,7 @@ class UnicycleSimulator(gymnasium.Env):
         self.obstacle_radius = 0.3 
         self.obstacle_speed = np.random.uniform(0.6, 1.0)
         self.obstacle_direction = 1.0
-        self.obstacle_max_offset = np.random.uniform(0.6, 0.9) #1.0 1.8
+        self.obstacle_max_offset = np.random.uniform(0.6, 0.9)
         self.obstacle_min_offset = np.random.uniform(0.3, 0.5)
         self.obstacle_center_world = np.array([5.0, 5.0], dtype=np.float32)
         self.obstacle_world = np.array([5.0, 5.0], dtype=np.float32)
@@ -61,7 +61,6 @@ class UnicycleSimulator(gymnasium.Env):
 
         self.obstacle_speed = np.random.uniform(0.6, 1.0)
         self.obstacle_direction = 1.0 if np.random.rand() < 0.5 else -1.0
-        # Scale the radius of the circular motion based on the starting distance to goal
         self.obstacle_max_offset = goal_norm * np.random.uniform(0.1, 0.3)
         self.obstacle_min_offset = self.obstacle_max_offset * np.random.uniform(0.3, 0.7)
         self.obstacle_angle = np.random.uniform(0, 2 * np.pi)
@@ -73,17 +72,17 @@ class UnicycleSimulator(gymnasium.Env):
             base_unit = np.array([1.0, 0.0], dtype=np.float32)
             base_perp = np.array([0.0, 1.0], dtype=np.float32)
             
-        # 2. Randomizing the Trajectory Center (orthogonal shift)
+        # Trajectory Center
         orthogonal_offset = np.random.uniform(-0.5, 0.5) * goal_norm * 0.2
         self.obstacle_center_world = spawn + orthogonal_offset * base_perp
         
-        # 1. Varying the Ellipse Orientation
+        # Trajectory Orientation
         ellipse_rotation = np.random.uniform(-np.pi / 4, np.pi / 4)
         c, s = np.cos(ellipse_rotation), np.sin(ellipse_rotation)
         self.obstacle_unit_world = c * base_unit + s * base_perp
         self.obstacle_perp_unit_world = -s * base_unit + c * base_perp
 
-        # Set initial obstacle position correctly on the elliptical trajectory (robot is at origin at start)
+        # Set initial obstacle position correctly on the trajectory (robot is at origin at start)
         self.trajectory_type = np.random.choice(["ellipse", "line", "sine"])
         
         if self.trajectory_type == "ellipse":
@@ -109,7 +108,6 @@ class UnicycleSimulator(gymnasium.Env):
         
         v_target, omega_target = action
         
-        # Apply simple inertia (max acceleration limits)
         max_v_acc = 1.0  # max linear acceleration (m/s^2)
         max_omega_acc = 2.0  # max angular acceleration (rad/s^2)
         
@@ -139,11 +137,11 @@ class UnicycleSimulator(gymnasium.Env):
         new_goal_y = -np.sin(dtheta) * dx_goal + np.cos(dtheta) * goal_y
         self.goal = (new_goal_x, new_goal_y)
 
-        # 6. Sudden Direction Changes
+        # Direction Changes
         if np.random.rand() < 0.005:
             self.obstacle_direction *= -1.0
             
-        # 3. Dynamic or Oscillating Speed
+        # Oscillating Speed
         current_speed = self.obstacle_speed * (1.0 + 0.5 * np.sin(self.current_step * self.dt))
 
         # Move obstacle in world frame along its trajectory.
@@ -180,7 +178,6 @@ class UnicycleSimulator(gymnasium.Env):
             reward = 10.0 + 5.0 * (1.0 - abs(v)) * (1.0 - abs(omega))
         else:
             reward = -2.0 * new_distance_to_goal + 2.0 * np.exp(-3 * new_distance_to_goal) + 2.0 * goal_orientation_factor + 5.0 * distance_factor
-            # reward = (goal_orientation_factor + distance_factor) * 10
             reward -= 3.0 * np.exp(-5.0 * (distance_to_obstacle - self.obstacle_radius)) + 10.0 * np.exp(-10.0 * (distance_to_obstacle - self.obstacle_radius))
 
         if distance_to_obstacle < self.obstacle_radius: #collision
