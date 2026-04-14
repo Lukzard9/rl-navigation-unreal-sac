@@ -97,16 +97,16 @@ parser.add_argument("model", type=int, nargs="?", default=2, choices=list(range(
 args = parser.parse_args()
 
 model_files = {
-    1: "moving_obstacle_gru_100000.pth",
-    2: "moving_obstacle_gru_200000.pth",
-    3: "moving_obstacle_gru_300000.pth",
-    4: "moving_obstacle_gru_400000.pth",
-    5: "moving_obstacle_gru_500000.pth",
-    6: "moving_obstacle_gru_600000.pth",
-    7: "moving_obstacle_gru_700000.pth",
-    8: "moving_obstacle_gru_800000.pth",
-    9: "moving_obstacle_gru_900000.pth",
-    10: "moving_obstacle_gru_1000000.pth"
+    1: "modelkeep_v27/moving_obstacle_gru_100000.pth",
+    2: "modelkeep_v27/moving_obstacle_gru_200000.pth",
+    3: "modelkeep_v27/moving_obstacle_gru_300000.pth",
+    4: "modelkeep_v27/moving_obstacle_gru_400000.pth",
+    5: "modelkeep_v27/moving_obstacle_gru_500000.pth",
+    6: "modelkeep_v27/moving_obstacle_gru_600000.pth",
+    7: "modelkeep_v27/moving_obstacle_gru_700000.pth",
+    8: "modelkeep_v27/moving_obstacle_gru_800000.pth",
+    9: "modelkeep_v27/moving_obstacle_gru_900000.pth",
+    10: "modelkeep_v27/moving_obstacle_gru_1000000.pth"
 }
 model_path = model_files[args.model]
 
