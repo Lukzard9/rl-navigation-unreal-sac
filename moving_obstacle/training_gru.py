@@ -19,12 +19,33 @@ from torch.optim.lr_scheduler import CosineAnnealingLR, CosineAnnealingWarmResta
 
 from uni_simulator import UnicycleSimulator
 
+# ENVIRONMENT PARAMS
 OBS_DIM = 4 #[rel_goal_x, rel_goal_y, rel_obs_x, rel_obs_y]
 ACTION_DIM = 2 #[v, omega]
 COLLISION_DISTANCE = 0.3
+
+# NETWORK PARAMS
 HIDDEN_DIM = 256 # Size of the GRU hidden state
+
+# TRAINING PARAMS
+TOTAL_FRAMES = 1_000_000
+FRAMES_PER_BATCH = 1000
+INIT_RANDOM_FRAMES = 2000
+UPDATES_PER_BATCH = 20
+
+# REPLAY BUFFER PARAMS
+BUFFER_SIZE = 1_000_000
+BATCH_SIZE = 2048
 SEQ_LEN = 16
 BURN_IN_LEN = 10
+
+# ALGORITHM PARAMS
+GAMMA = 0.96
+TAU = 0.99 # Soft update
+TARGET_ENTROPY = -2.0
+LR_ACTOR = 3e-4
+LR_CRITIC = 3e-5
+LR_ALPHA = 3e-4
 
 class ActorFeatureExtractor(nn.Module):
     def __init__(self, obs_dim, hidden_dim=HIDDEN_DIM):
@@ -156,42 +177,42 @@ loss_module = SACLoss(
     qvalue_network=critic_module,
     num_qvalue_nets=2,
     loss_function="smooth_l1",
-    target_entropy=-2.0,
+    target_entropy=TARGET_ENTROPY,
     deactivate_vmap=True
 )
-loss_module.make_value_estimator(gamma=0.96)
+loss_module.make_value_estimator(gamma=GAMMA)
 
-target_updater = SoftUpdate(loss_module, eps=0.99)
+target_updater = SoftUpdate(loss_module, eps=TAU)
 
 replay_buffer = ReplayBuffer(
-    storage=LazyMemmapStorage(max_size=1_000_000),
+    storage=LazyMemmapStorage(max_size=BUFFER_SIZE),
     sampler=SliceSampler(
         slice_len=SEQ_LEN,
         end_key=("next", "terminated"),
         truncated_key=("next", "truncated"),
         strict_length=True 
     ),
-    batch_size=2048  # Provide more sequences per batch
+    batch_size=BATCH_SIZE
 )
 
 collector = Collector(
     env,
     actor,
-    frames_per_batch=1000,
-    total_frames=1_000_000,
-    init_random_frames=2000, 
+    frames_per_batch=FRAMES_PER_BATCH,
+    total_frames=TOTAL_FRAMES,
+    init_random_frames=INIT_RANDOM_FRAMES, 
 )
 
 exp_name = get_next_exp_name()
 logger = TensorboardLogger(exp_name=exp_name)
 print(f"TensorBoard run name: {exp_name}")
 
-optimizer_actor = torch.optim.Adam(loss_module.actor_network_params.flatten_keys().values(), lr=3e-4)
-optimizer_critic = torch.optim.Adam(loss_module.qvalue_network_params.flatten_keys().values(), lr=3e-5)
-optimizer_alpha = torch.optim.Adam([loss_module.log_alpha], lr=3e-4)
+optimizer_actor = torch.optim.Adam(loss_module.actor_network_params.flatten_keys().values(), lr=LR_ACTOR)
+optimizer_critic = torch.optim.Adam(loss_module.qvalue_network_params.flatten_keys().values(), lr=LR_CRITIC)
+optimizer_alpha = torch.optim.Adam([loss_module.log_alpha], lr=LR_ALPHA)
 
-total_batches = 1_000_000 // 1000 # total_frames // frames_per_batch
-total_updates = total_batches * 20 # x updates_per_batch
+total_batches = TOTAL_FRAMES // FRAMES_PER_BATCH
+total_updates = total_batches * UPDATES_PER_BATCH
 
 # scheduler_actor = CosineAnnealingLR(optimizer_actor, T_max=total_updates, eta_min=1e-5)
 # scheduler_critic = CosineAnnealingLR(optimizer_critic, T_max=total_updates, eta_min=1e-5)
@@ -215,22 +236,22 @@ for i, batch in enumerate(collector):
     if len(replay_buffer) >= 1_000:
         for _ in range(updates_per_batch):
             
-            # 1. Sample a sequence batch from the replay buffer
+            # Sample a sequence batch from the replay buffer
             sampled_batch = replay_buffer.sample()
             
-            # 2. Reshape from 1D [batch_size] to 2D [num_sequences, seq_len]
+            # Reshape from 1D [batch_size] to 2D [num_sequences, seq_len]
             sampled_batch = sampled_batch.reshape(-1, SEQ_LEN)
             
-            # 3. Split the batch into burn-in and training sequences
+            # Split the batch into burn-in and training sequences
             burn_in_td = sampled_batch[:, :BURN_IN_LEN]
             train_td = sampled_batch[:, BURN_IN_LEN:]
             
-            # 4. Unroll the burn-in phase without gradients to acquire fresh recurrent states
+            # Unroll the burn-in phase without gradients to acquire fresh recurrent states
             with torch.no_grad():
                 actor_module(burn_in_td)
                 critic_module(burn_in_td)
             
-            # 5. Initialize recurrent states for train_td and inject burn-in outputs
+            # Initialize recurrent states for train_td and inject burn-in outputs
             b_size, train_len = train_td.shape
             
             # Create zeroed tensors for the sequence (matching the shape expected by GRUModule)
@@ -245,7 +266,7 @@ for i, batch in enumerate(collector):
             train_td.set("recurrent_state_a", rs_a)
             train_td.set("recurrent_state_c", rs_c)
 
-            # 6. Compute the SAC loss strictly on the training sequence
+            # Compute the SAC loss strictly on the training sequence
             loss_dict = loss_module(train_td)
 
             optimizer_critic.zero_grad()
