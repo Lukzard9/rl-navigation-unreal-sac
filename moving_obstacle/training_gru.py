@@ -22,9 +22,9 @@ from uni_simulator import UnicycleSimulator
 OBS_DIM = 4 #[rel_goal_x, rel_goal_y, rel_obs_x, rel_obs_y]
 ACTION_DIM = 2 #[v, omega]
 COLLISION_DISTANCE = 0.3
-HIDDEN_DIM = 128 # Size of the GRU hidden state
+HIDDEN_DIM = 256 # Size of the GRU hidden state
 SEQ_LEN = 16
-BURN_IN_LEN = 4
+BURN_IN_LEN = 10
 
 class ActorFeatureExtractor(nn.Module):
     def __init__(self, obs_dim, hidden_dim=HIDDEN_DIM):
@@ -159,6 +159,7 @@ loss_module = SACLoss(
     target_entropy=-2.0,
     deactivate_vmap=True
 )
+loss_module.make_value_estimator(gamma=0.95)
 
 target_updater = SoftUpdate(loss_module, eps=0.99)
 
@@ -170,15 +171,15 @@ replay_buffer = ReplayBuffer(
         truncated_key=("next", "truncated"),
         strict_length=True 
     ),
-    batch_size=1024
+    batch_size=2048  # Provide more sequences per batch
 )
 
 collector = Collector(
     env,
     actor,
-    frames_per_batch=500,
-    total_frames=300_000,
-    init_random_frames=1000, 
+    frames_per_batch=1000,
+    total_frames=1_000_000,
+    init_random_frames=2000, 
 )
 
 exp_name = get_next_exp_name()
@@ -186,11 +187,11 @@ logger = TensorboardLogger(exp_name=exp_name)
 print(f"TensorBoard run name: {exp_name}")
 
 optimizer_actor = torch.optim.Adam(loss_module.actor_network_params.flatten_keys().values(), lr=3e-4)
-optimizer_critic = torch.optim.Adam(loss_module.qvalue_network_params.flatten_keys().values(), lr=3e-4)
+optimizer_critic = torch.optim.Adam(loss_module.qvalue_network_params.flatten_keys().values(), lr=3e-5)
 optimizer_alpha = torch.optim.Adam([loss_module.log_alpha], lr=3e-4)
 
-total_batches = 300_000 // 500 # total_frames // frames_per_batch
-total_updates = total_batches * 30 # x * updates_per_batch
+total_batches = 1_000_000 // 1000 # total_frames // frames_per_batch
+total_updates = total_batches * 20 # x updates_per_batch
 
 # scheduler_actor = CosineAnnealingLR(optimizer_actor, T_max=total_updates, eta_min=1e-5)
 # scheduler_critic = CosineAnnealingLR(optimizer_critic, T_max=total_updates, eta_min=1e-5)
@@ -200,9 +201,9 @@ total_updates = total_batches * 30 # x * updates_per_batch
 # scheduler_critic = CosineAnnealingWarmRestarts(optimizer_critic, T_0=total_updates//2, eta_min=1e-5)
 # scheduler_alpha = CosineAnnealingWarmRestarts(optimizer_alpha, T_0=total_updates//2, eta_min=1e-5)
 
-pbar = tqdm(total=300_000)
-updates_per_batch = 30
-eval_interval = 20_000
+pbar = tqdm(total=1_000_000)
+updates_per_batch = 20
+eval_interval = 50_000
 total_frames = 0
 
 for i, batch in enumerate(collector):
