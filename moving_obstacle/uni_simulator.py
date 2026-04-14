@@ -18,9 +18,10 @@ class UnicycleSimulator(gymnasium.Env):
         self.goal = (10.0, 10.0)  # x, y relative to unicycle
         self.obstacle = (5.0, 5.0) # x, y relative to unicycle
         self.obstacle_radius = 0.3 
-        self.obstacle_speed = np.random.uniform(0.6, 1.2)
+        self.obstacle_speed = np.random.uniform(0.6, 1.0)
         self.obstacle_direction = 1.0
         self.obstacle_max_offset = np.random.uniform(0.6, 0.9) #1.0 1.8
+        self.obstacle_min_offset = np.random.uniform(0.3, 0.5)
         self.obstacle_center_world = np.array([5.0, 5.0], dtype=np.float32)
         self.obstacle_world = np.array([5.0, 5.0], dtype=np.float32)
         self.obstacle_unit_world = np.array([1.0, 0.0], dtype=np.float32)
@@ -55,28 +56,50 @@ class UnicycleSimulator(gymnasium.Env):
         
         t = np.random.uniform(0.4, 0.6)
         spawn = np.array([t * rx, t * ry], dtype=np.float32)
-        self.obstacle_center_world = spawn.copy()
         
         goal_norm = np.hypot(rx, ry)
 
-        self.obstacle_speed = np.random.uniform(0.6, 1.2)
+        self.obstacle_speed = np.random.uniform(0.6, 1.0)
         self.obstacle_direction = 1.0 if np.random.rand() < 0.5 else -1.0
         # Scale the radius of the circular motion based on the starting distance to goal
-        self.obstacle_max_offset = goal_norm * np.random.uniform(0.1, 0.2)
+        self.obstacle_max_offset = goal_norm * np.random.uniform(0.1, 0.3)
+        self.obstacle_min_offset = self.obstacle_max_offset * np.random.uniform(0.3, 0.7)
         self.obstacle_angle = np.random.uniform(0, 2 * np.pi)
 
         if goal_norm > 1e-8:
-            self.obstacle_unit_world = np.array([rx, ry], dtype=np.float32) / goal_norm
-            self.obstacle_perp_unit_world = np.array([-ry, rx], dtype=np.float32) / goal_norm
+            base_unit = np.array([rx, ry], dtype=np.float32) / goal_norm
+            base_perp = np.array([-ry, rx], dtype=np.float32) / goal_norm
         else:
-            self.obstacle_unit_world = np.array([1.0, 0.0], dtype=np.float32)
-            self.obstacle_perp_unit_world = np.array([0.0, 1.0], dtype=np.float32)
+            base_unit = np.array([1.0, 0.0], dtype=np.float32)
+            base_perp = np.array([0.0, 1.0], dtype=np.float32)
+            
+        # 2. Randomizing the Trajectory Center (orthogonal shift)
+        orthogonal_offset = np.random.uniform(-0.5, 0.5) * goal_norm * 0.2
+        self.obstacle_center_world = spawn + orthogonal_offset * base_perp
+        
+        # 1. Varying the Ellipse Orientation
+        ellipse_rotation = np.random.uniform(-np.pi / 4, np.pi / 4)
+        c, s = np.cos(ellipse_rotation), np.sin(ellipse_rotation)
+        self.obstacle_unit_world = c * base_unit + s * base_perp
+        self.obstacle_perp_unit_world = -s * base_unit + c * base_perp
 
-        # Set initial obstacle position correctly on the circular trajectory (robot is at origin at start)
-        self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * (
-            np.cos(self.obstacle_angle) * self.obstacle_perp_unit_world +
-            np.sin(self.obstacle_angle) * self.obstacle_unit_world
-        )
+        # Set initial obstacle position correctly on the elliptical trajectory (robot is at origin at start)
+        self.trajectory_type = np.random.choice(["ellipse", "line", "sine"])
+        
+        if self.trajectory_type == "ellipse":
+            self.obstacle_world = self.obstacle_center_world + (
+                self.obstacle_max_offset * np.cos(self.obstacle_angle) * self.obstacle_perp_unit_world +
+                self.obstacle_min_offset * np.sin(self.obstacle_angle) * self.obstacle_unit_world
+            )
+        elif self.trajectory_type == "line":
+            self.line_direction = self.obstacle_perp_unit_world * (1 if np.random.rand() < 0.5 else -1)
+            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * self.line_direction
+        else: # sine
+            self.sine_amplitude = self.obstacle_min_offset * 1.5
+            self.line_direction = self.obstacle_perp_unit_world * (1 if np.random.rand() < 0.5 else -1)
+            self.sine_direction = self.obstacle_unit_world
+            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * self.line_direction + self.sine_amplitude * np.cos(self.obstacle_angle * 2.0) * self.sine_direction
+            
         self.obstacle = (self.obstacle_world[0], self.obstacle_world[1])
 
         return self._get_observation(), {}
@@ -116,12 +139,24 @@ class UnicycleSimulator(gymnasium.Env):
         new_goal_y = -np.sin(dtheta) * dx_goal + np.cos(dtheta) * goal_y
         self.goal = (new_goal_x, new_goal_y)
 
-        # Move obstacle in world frame along a circular trajectory.
-        self.obstacle_angle += self.obstacle_direction * self.obstacle_speed * self.dt
-        self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * (
-            np.cos(self.obstacle_angle) * self.obstacle_perp_unit_world +
-            np.sin(self.obstacle_angle) * self.obstacle_unit_world
-        )
+        # 6. Sudden Direction Changes
+        if np.random.rand() < 0.005:
+            self.obstacle_direction *= -1.0
+            
+        # 3. Dynamic or Oscillating Speed
+        current_speed = self.obstacle_speed * (1.0 + 0.5 * np.sin(self.current_step * self.dt))
+
+        # Move obstacle in world frame along its trajectory.
+        self.obstacle_angle += self.obstacle_direction * current_speed * self.dt
+        if getattr(self, "trajectory_type", "ellipse") == "ellipse":
+            self.obstacle_world = self.obstacle_center_world + (
+                self.obstacle_max_offset * np.cos(self.obstacle_angle) * self.obstacle_perp_unit_world +
+                self.obstacle_min_offset * np.sin(self.obstacle_angle) * self.obstacle_unit_world
+            )
+        elif self.trajectory_type == "line":
+            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * getattr(self, "line_direction", self.obstacle_perp_unit_world)
+        else: # sine
+            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * getattr(self, "line_direction", self.obstacle_perp_unit_world) + getattr(self, "sine_amplitude", self.obstacle_min_offset * 1.5) * np.cos(self.obstacle_angle * 2.0) * getattr(self, "sine_direction", self.obstacle_unit_world)
 
         # Express obstacle world position in current robot frame.
         dx_obs_world = self.obstacle_world[0] - new_x
@@ -133,7 +168,7 @@ class UnicycleSimulator(gymnasium.Env):
 
         old_distance_to_goal = np.hypot(goal_x, goal_y)
         new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
-        distance_factor = (old_distance_to_goal - new_distance_to_goal) * 300 #0.5 --> 2.5
+        distance_factor = (old_distance_to_goal - new_distance_to_goal) * 10 #max clean 0.1
 
         angle_to_goal = atan2(new_goal_y, new_goal_x)
         goal_orientation_factor = np.cos(angle_to_goal)
@@ -142,12 +177,11 @@ class UnicycleSimulator(gymnasium.Env):
 
         terminated = False
         if new_distance_to_goal < 0.1 :
-            reward = 6.0 + 4.0 * (1.0 - abs(v)) * (1.0 - abs(omega))
+            reward = 10.0 + 5.0 * (1.0 - abs(v)) * (1.0 - abs(omega))
         else:
-            # reward = -1.0 * new_distance_to_goal + 1.0 * np.exp(-3 * new_distance_to_goal) + 1.0 * goal_orientation_factor + distance_factor
-            reward = 3.0 * goal_orientation_factor + distance_factor
-
-        reward -= 4.0 * np.exp(-3.0 * (distance_to_obstacle - self.obstacle_radius)) + 5.0 * np.exp(-5.0 * (distance_to_obstacle - self.obstacle_radius))
+            reward = -2.0 * new_distance_to_goal + 2.0 * np.exp(-3 * new_distance_to_goal) + 2.0 * goal_orientation_factor + 5.0 * distance_factor
+            # reward = (goal_orientation_factor + distance_factor) * 10
+            reward -= 3.0 * np.exp(-5.0 * (distance_to_obstacle - self.obstacle_radius)) + 10.0 * np.exp(-10.0 * (distance_to_obstacle - self.obstacle_radius))
 
         if distance_to_obstacle < self.obstacle_radius: #collision
             reward -= 1000.0
