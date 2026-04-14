@@ -159,7 +159,7 @@ loss_module = SACLoss(
     target_entropy=-2.0,
     deactivate_vmap=True
 )
-loss_module.make_value_estimator(gamma=0.95)
+loss_module.make_value_estimator(gamma=0.96)
 
 target_updater = SoftUpdate(loss_module, eps=0.99)
 
