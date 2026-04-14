@@ -13,6 +13,8 @@ class UnicycleSimulator(gymnasium.Env):
         self.dt = dt
         
         self.state = [0.0, 0.0, 0.0]  # x, y, theta
+        self.current_v = 0.0
+        self.current_omega = 0.0
         self.goal = (10.0, 10.0)  # x, y relative to unicycle
         self.obstacle = (5.0, 5.0) # x, y relative to unicycle
         self.obstacle_radius = 0.3 
@@ -33,6 +35,8 @@ class UnicycleSimulator(gymnasium.Env):
         self.current_step = 0
 
         self.state = [0.0, 0.0, 0.0]
+        self.current_v = 0.0
+        self.current_omega = 0.0
 
         rx = np.random.uniform(2, 4.0)
         ry = np.random.uniform(2, 4.0)
@@ -66,7 +70,20 @@ class UnicycleSimulator(gymnasium.Env):
     def step(self, action):
         self.current_step += 1
         
-        v, omega = action
+        v_target, omega_target = action
+        
+        max_v_acc = 1.0  # max linear acceleration (m/s^2)
+        max_omega_acc = 2.0  # max angular acceleration (rad/s^2)
+        
+        v_diff = v_target - self.current_v
+        omega_diff = omega_target - self.current_omega
+        
+        self.current_v += np.clip(v_diff, -max_v_acc * self.dt, max_v_acc * self.dt)
+        self.current_omega += np.clip(omega_diff, -max_omega_acc * self.dt, max_omega_acc * self.dt)
+        
+        v = self.current_v
+        omega = self.current_omega
+        
         x, y, theta = self.state
         goal_x, goal_y = self.goal
         obs_x, obs_y = self.obstacle
