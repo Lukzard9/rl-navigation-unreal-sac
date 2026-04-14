@@ -18,7 +18,7 @@ from uni_simulator import UnicycleSimulator
 
 OBS_DIM = 4  # [goal_x, goal_y, obs_x, obs_y]
 ACTION_DIM = 2
-HIDDEN_DIM = 128
+HIDDEN_DIM = 256
 
 class FeatureExtractor(nn.Module):
     def __init__(self, obs_dim, hidden_dim=HIDDEN_DIM):
@@ -92,14 +92,21 @@ def remap_legacy_actor_keys(state_dict):
     return remapped
 
 parser = argparse.ArgumentParser(description="Run moving obstacle inference animation.")
-parser.add_argument("model", type=int, nargs="?", default=2, choices=[1, 2, 3],
-                    help="Model version to load: 1 (100k), 2 (200k), 3 (300k). Default is 2 (200k).")
+parser.add_argument("model", type=int, nargs="?", default=2, choices=list(range(1, 11)),
+                    help="Model version to load: 1 (100k), 2 (200k), ..., 10 (1M). Default is 2 (200k).")
 args = parser.parse_args()
 
 model_files = {
     1: "moving_obstacle_gru_100000.pth",
     2: "moving_obstacle_gru_200000.pth",
-    3: "moving_obstacle_gru_300000.pth"
+    3: "moving_obstacle_gru_300000.pth",
+    4: "moving_obstacle_gru_400000.pth",
+    5: "moving_obstacle_gru_500000.pth",
+    6: "moving_obstacle_gru_600000.pth",
+    7: "moving_obstacle_gru_700000.pth",
+    8: "moving_obstacle_gru_800000.pth",
+    9: "moving_obstacle_gru_900000.pth",
+    10: "moving_obstacle_gru_1000000.pth"
 }
 model_path = model_files[args.model]
 
