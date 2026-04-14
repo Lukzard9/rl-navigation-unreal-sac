@@ -15,7 +15,7 @@ from torchrl.collectors import Collector
 from torchrl.data import ReplayBuffer, LazyMemmapStorage
 from torchrl.data.replay_buffers.samplers import SliceSampler
 from torchrl.record.loggers.tensorboard import TensorboardLogger
-from torch.optim.lr_scheduler import CosineAnnealingLR
+from torch.optim.lr_scheduler import CosineAnnealingLR, CosineAnnealingWarmRestarts
 
 from uni_simulator import UnicycleSimulator
 
@@ -192,9 +192,13 @@ optimizer_alpha = torch.optim.Adam([loss_module.log_alpha], lr=3e-4)
 total_batches = 300_000 // 500 # total_frames // frames_per_batch
 total_updates = total_batches * 30 # x * updates_per_batch
 
-scheduler_actor = CosineAnnealingLR(optimizer_actor, T_max=total_updates, eta_min=3e-5) #1e-5
-scheduler_critic = CosineAnnealingLR(optimizer_critic, T_max=total_updates, eta_min=3e-5)
-scheduler_alpha = CosineAnnealingLR(optimizer_alpha, T_max=total_updates, eta_min=3e-5)
+# scheduler_actor = CosineAnnealingLR(optimizer_actor, T_max=total_updates, eta_min=1e-5)
+# scheduler_critic = CosineAnnealingLR(optimizer_critic, T_max=total_updates, eta_min=1e-5)
+# scheduler_alpha = CosineAnnealingLR(optimizer_alpha, T_max=total_updates, eta_min=1e-5)
+
+# scheduler_actor = CosineAnnealingWarmRestarts(optimizer_actor, T_0=total_updates//2, eta_min=1e-5)
+# scheduler_critic = CosineAnnealingWarmRestarts(optimizer_critic, T_0=total_updates//2, eta_min=1e-5)
+# scheduler_alpha = CosineAnnealingWarmRestarts(optimizer_alpha, T_0=total_updates//2, eta_min=1e-5)
 
 pbar = tqdm(total=300_000)
 updates_per_batch = 30
@@ -256,9 +260,9 @@ for i, batch in enumerate(collector):
             optimizer_actor.step()
             optimizer_alpha.step()
 
-            scheduler_critic.step()
-            scheduler_actor.step()
-            scheduler_alpha.step()
+            # scheduler_critic.step()
+            # scheduler_actor.step()
+            # scheduler_alpha.step()
             
             target_updater.step()
             
