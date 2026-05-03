@@ -345,7 +345,7 @@ for i in range(num_obstacles):
     sc = ax.scatter(
         all_true_obstacles_world_x[i][0],
         all_true_obstacles_world_y[i][0],
-        color="black",
+        color="magenta",
         s=90,
         label="True Obstacle center" if i == 0 else None,
         zorder=4,
@@ -357,7 +357,7 @@ for i in range(num_obstacles):
 obstacle_scatter = ax.scatter(
     [obs1_world_x[0], obs2_world_x[0], obs3_world_x[0]],
     [obs1_world_y[0], obs2_world_y[0], obs3_world_y[0]],
-    color="magenta",
+    color="black",
     s=120,
     label="Estimated Obstacles",
     zorder=5,
@@ -374,14 +374,14 @@ ax.add_patch(goal_radius)
 # Add collision boundary for true obstacles
 multi_true_obstacle_radii = []
 for i in range(num_obstacles):
-    radius_patch = Circle((all_true_obstacles_world_x[i][0], all_true_obstacles_world_y[i][0]), collision_distance, color='black', alpha=0.1)
+    radius_patch = Circle((all_true_obstacles_world_x[i][0], all_true_obstacles_world_y[i][0]), collision_distance, color='magenta', alpha=0.1)
     ax.add_patch(radius_patch)
     multi_true_obstacle_radii.append(radius_patch)
 
 # Add estimated collision boundary for estimated obstacles
 obstacle_radii = []
 for _ in range(3):
-    r = Circle((0, 0), collision_distance, color='magenta', alpha=0.25)
+    r = Circle((0, 0), collision_distance, color='black', alpha=0.25)
     ax.add_patch(r)
     obstacle_radii.append(r)
 
