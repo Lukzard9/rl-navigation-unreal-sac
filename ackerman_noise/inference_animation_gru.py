@@ -16,11 +16,12 @@ from tensordict import TensorDict
 
 from ackermann_simulator import AckermannSimulator
 
-OBS_DIM = 4  # [goal_x, goal_y, obs_x, obs_y]
+OBS_DIM = 8  # [goal_x, goal_y, obs_x, obs_y, obs2_x, obs2_y, obs3_x, obs3_y]
 ACTION_DIM = 2
 HIDDEN_DIM = 256
+GRU_LAYERS = 2
 
-class FeatureExtractor(nn.Module):
+class ActorFeatureExtractor(nn.Module):
     def __init__(self, obs_dim, hidden_dim=HIDDEN_DIM):
         super().__init__()
         self.net = nn.Sequential(
@@ -35,7 +36,6 @@ class FeatureExtractor(nn.Module):
     def forward(self, obs):
         return self.net(obs)
 
-
 class ActorHead(nn.Module):
     def __init__(self, hidden_dim=HIDDEN_DIM, action_dim=ACTION_DIM):
         super().__init__()
@@ -43,24 +43,27 @@ class ActorHead(nn.Module):
             nn.Linear(hidden_dim, 256),
             nn.ReLU(),
             nn.Linear(256, 2 * action_dim),
-            NormalParamExtractor(scale_lb=1e-3)
+            NormalParamExtractor(scale_lb=1e-4)
         )
 
     def forward(self, features):
         return self.net(features)
 
+actor_gru = GRUModule(
+        input_size=HIDDEN_DIM, hidden_size=HIDDEN_DIM, 
+        num_layers=GRU_LAYERS,
+        in_keys=["actor_features", "recurrent_state_a"], 
+        out_keys=["actor_features", ("next", "recurrent_state_a")]
+)
+
 actor_module = TensorDictSequential(
     TensorDictModule(
-        FeatureExtractor(OBS_DIM, HIDDEN_DIM),
+        ActorFeatureExtractor(OBS_DIM, HIDDEN_DIM), 
         in_keys=["observation"], out_keys=["actor_features"]
     ),
-    GRUModule(
-        input_size=HIDDEN_DIM, hidden_size=HIDDEN_DIM,
-        in_keys=["actor_features", "recurrent_state_a"],
-        out_keys=["actor_features", ("next", "recurrent_state_a")]
-    ),
+    actor_gru,
     TensorDictModule(
-        ActorHead(HIDDEN_DIM, ACTION_DIM),
+        ActorHead(HIDDEN_DIM, ACTION_DIM), 
         in_keys=["actor_features"], out_keys=["loc", "scale"]
     )
 )
@@ -83,17 +86,17 @@ def remap_legacy_actor_keys(state_dict):
         new_key = new_key.replace("module.0.module.gru.", "module.0.module.1.gru.")
         new_key = new_key.replace("module.0.module.head.", "module.0.module.2.module.net.")
 
-        new_key = re.sub(r"\\.gru\\.weight_ih(?!_l0)", ".gru.weight_ih_l0", new_key)
-        new_key = re.sub(r"\\.gru\\.weight_hh(?!_l0)", ".gru.weight_hh_l0", new_key)
-        new_key = re.sub(r"\\.gru\\.bias_ih(?!_l0)", ".gru.bias_ih_l0", new_key)
-        new_key = re.sub(r"\\.gru\\.bias_hh(?!_l0)", ".gru.bias_hh_l0", new_key)
+        new_key = re.sub(r"\.gru\.weight_ih(?!_l0)", ".gru.weight_ih_l0", new_key)
+        new_key = re.sub(r"\.gru\.weight_hh(?!_l0)", ".gru.weight_hh_l0", new_key)
+        new_key = re.sub(r"\.gru\.bias_ih(?!_l0)", ".gru.bias_ih_l0", new_key)
+        new_key = re.sub(r"\.gru\.bias_hh(?!_l0)", ".gru.bias_hh_l0", new_key)
 
         remapped[new_key] = value
     return remapped
 
 parser = argparse.ArgumentParser(description="Run moving obstacle inference animation.")
-parser.add_argument("model", type=int, nargs="?", default=2, choices=list(range(1, 11)),
-                    help="Model version to load: 1 (100k), 2 (200k), ..., 10 (1M). Default is 2 (200k).")
+parser.add_argument("model", type=int, nargs="?", default=2, choices=list(range(1, 21)),
+                    help="Model version to load: 1 (100k), 2 (200k), ..., 20 (2M). Default is 2 (200k).")
 args = parser.parse_args()
 
 model_files = {
@@ -106,7 +109,17 @@ model_files = {
     7: "ackerman_noise_700000.pth",
     8: "ackerman_noise_800000.pth",
     9: "ackerman_noise_900000.pth",
-    10: "ackerman_noise_1000000.pth"
+    10: "ackerman_noise_1000000.pth",
+    11: "ackerman_noise_1100000.pth",
+    12: "ackerman_noise_1200000.pth",
+    13: "ackerman_noise_1300000.pth",
+    14: "ackerman_noise_1400000.pth",
+    15: "ackerman_noise_1500000.pth",
+    16: "ackerman_noise_1600000.pth",
+    17: "ackerman_noise_1700000.pth",
+    18: "ackerman_noise_1800000.pth",
+    19: "ackerman_noise_1900000.pth",
+    20: "ackerman_noise_2000000.pth"
 }
 model_path = model_files[args.model]
 
@@ -128,19 +141,27 @@ print("Starting inference episode...")
 
 x_trajectory, y_trajectory, theta_trajectory = [], [], []
 goal_world_x, goal_world_y = [], []
-obstacle_world_x, obstacle_world_y = [], []
+obs1_world_x, obs1_world_y = [], []
+obs2_world_x, obs2_world_y = [], []
+obs3_world_x, obs3_world_y = [], []
 true_goal_world_x, true_goal_world_y = [], []
 true_obstacle_world_x, true_obstacle_world_y = [], []
+all_true_obstacles_world_x = []
+all_true_obstacles_world_y = []
 rewards_list, distances_to_goal, distances_to_obstacle, actions_list = [], [], [], []
 
 obs, _ = base_env.reset()
+num_obstacles = base_env.num_obstacles
+for _ in range(num_obstacles):
+    all_true_obstacles_world_x.append([])
+    all_true_obstacles_world_y.append([])
 total_reward = 0.0
 success = False
 crash = False
 steps_taken = 0
 
-# Initialize hidden state to zeros (matching TensorDictPrimer shape from training)
-rnn_state = torch.zeros(1, 1, HIDDEN_DIM, dtype=torch.float32)
+# Initialize hidden state to zeros (Matching the GRU_LAYERS depth!)
+rnn_state = torch.zeros(1, GRU_LAYERS, HIDDEN_DIM, dtype=torch.float32)
 
 def rel_to_world(robot_x, robot_y, robot_theta, rel_x, rel_y):
     world_x = robot_x + rel_x * np.cos(robot_theta) - rel_y * np.sin(robot_theta)
@@ -149,25 +170,37 @@ def rel_to_world(robot_x, robot_y, robot_theta, rel_x, rel_y):
 
 x0, y0 = base_env.car.position
 theta0 = base_env.car.orientation
-# Unpack the 4 observations
-goal_rel_x0, goal_rel_y0, obs_rel_x0, obs_rel_y0 = obs
+
+# Unpack all 8 observations
+goal_rel_x0, goal_rel_y0, obs1_rel_x0, obs1_rel_y0, obs2_rel_x0, obs2_rel_y0, obs3_rel_x0, obs3_rel_y0 = obs
+
 g0x, g0y = rel_to_world(x0, y0, theta0, goal_rel_x0, goal_rel_y0)
-o0x, o0y = rel_to_world(x0, y0, theta0, obs_rel_x0, obs_rel_y0)
+o1x, o1y = rel_to_world(x0, y0, theta0, obs1_rel_x0, obs1_rel_y0)
+o2x, o2y = rel_to_world(x0, y0, theta0, obs2_rel_x0, obs2_rel_y0)
+o3x, o3y = rel_to_world(x0, y0, theta0, obs3_rel_x0, obs3_rel_y0)
 
 true_g0x, true_g0y = rel_to_world(x0, y0, theta0, base_env.goal[0], base_env.goal[1])
-true_o0x, true_o0y = base_env.obstacle_world[0], base_env.obstacle_world[1]
+
+for i in range(num_obstacles):
+    all_true_obstacles_world_x[i].append(base_env.obstacle_world[i][0])
+    all_true_obstacles_world_y[i].append(base_env.obstacle_world[i][1])
 
 x_trajectory.append(x0)
 y_trajectory.append(y0)
 theta_trajectory.append(theta0)
 goal_world_x.append(g0x)
 goal_world_y.append(g0y)
-obstacle_world_x.append(o0x)
-obstacle_world_y.append(o0y)
+obs1_world_x.append(o1x)
+obs1_world_y.append(o1y)
+obs2_world_x.append(o2x)
+obs2_world_y.append(o2y)
+obs3_world_x.append(o3x)
+obs3_world_y.append(o3y)
+
 true_goal_world_x.append(true_g0x)
 true_goal_world_y.append(true_g0y)
-true_obstacle_world_x.append(true_o0x)
-true_obstacle_world_y.append(true_o0y)
+true_obstacle_world_x.append(base_env.obstacle_world[0][0])
+true_obstacle_world_y.append(base_env.obstacle_world[0][1])
 
 with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
     for step in range(1000):
@@ -191,24 +224,36 @@ with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
         
         x, y = base_env.car.position
         theta = base_env.car.orientation
-        # Unpack the 4 observations
-        goal_rel_x, goal_rel_y, obs_rel_x, obs_rel_y = obs
+        
+        # Unpack all 8 observations
+        goal_rel_x, goal_rel_y, obs1_rel_x, obs1_rel_y, obs2_rel_x, obs2_rel_y, obs3_rel_x, obs3_rel_y = obs
         
         goal_x_world, goal_y_world = rel_to_world(x, y, theta, goal_rel_x, goal_rel_y)
-        obs_x_world, obs_y_world = rel_to_world(x, y, theta, obs_rel_x, obs_rel_y)
+        o1x, o1y = rel_to_world(x, y, theta, obs1_rel_x, obs1_rel_y)
+        o2x, o2y = rel_to_world(x, y, theta, obs2_rel_x, obs2_rel_y)
+        o3x, o3y = rel_to_world(x, y, theta, obs3_rel_x, obs3_rel_y)
 
         true_goal_world_x.append(rel_to_world(x, y, theta, base_env.goal[0], base_env.goal[1])[0])
         true_goal_world_y.append(rel_to_world(x, y, theta, base_env.goal[0], base_env.goal[1])[1])
-        true_obstacle_world_x.append(base_env.obstacle_world[0])
-        true_obstacle_world_y.append(base_env.obstacle_world[1])
+        
+        for i in range(num_obstacles):
+            all_true_obstacles_world_x[i].append(base_env.obstacle_world[i][0])
+            all_true_obstacles_world_y[i].append(base_env.obstacle_world[i][1])
+            
+        true_obstacle_world_x.append(base_env.obstacle_world[0][0])
+        true_obstacle_world_y.append(base_env.obstacle_world[0][1])
 
         x_trajectory.append(x)
         y_trajectory.append(y)
         theta_trajectory.append(theta)
         goal_world_x.append(goal_x_world)
         goal_world_y.append(goal_y_world)
-        obstacle_world_x.append(obs_x_world)
-        obstacle_world_y.append(obs_y_world)
+        obs1_world_x.append(o1x)
+        obs1_world_y.append(o1y)
+        obs2_world_x.append(o2x)
+        obs2_world_y.append(o2y)
+        obs3_world_x.append(o3x)
+        obs3_world_y.append(o3y)
 
         rewards_list.append(reward)
         distances_to_goal.append(info["distance_to_goal"])
@@ -229,7 +274,7 @@ with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
 
 # Fallback success criterion for non-terminated episodes.
 min_distance = np.min(distances_to_goal) if distances_to_goal else np.inf
-if not crash and min_distance < 0.1:
+if not crash and min_distance < base_env.goal_radius:
     success = True
 
 if crash:
@@ -253,9 +298,12 @@ print(f"Minimum distance to goal: {min_distance:.3f}")
 fig, ax = plt.subplots(figsize=(10, 10))
 
 # Set up the plot limits
-margin = 8  # Increased margin to zoom out
-all_x = x_trajectory + goal_world_x + obstacle_world_x + true_goal_world_x + true_obstacle_world_x
-all_y = y_trajectory + goal_world_y + obstacle_world_y + true_goal_world_y + true_obstacle_world_y
+all_x = x_trajectory + goal_world_x + obs1_world_x + obs2_world_x + obs3_world_x + true_goal_world_x
+all_y = y_trajectory + goal_world_y + obs1_world_y + obs2_world_y + obs3_world_y + true_goal_world_y
+for i in range(num_obstacles):
+    all_x += all_true_obstacles_world_x[i]
+    all_y += all_true_obstacles_world_y[i]
+margin = (max(all_x) - min(all_x) + max(all_y) - min(all_y)) * 0.15 + 0.5
 x_min, x_max = min(all_x) - margin, max(all_x) + margin
 y_min, y_max = min(all_y) - margin, max(all_y) + margin
 ax.set_xlim(x_min, x_max)
@@ -292,39 +340,50 @@ goal_scatter = ax.scatter(
     alpha=0.4
 )
 
-true_obstacle_scatter = ax.scatter(
-    true_obstacle_world_x[0],
-    true_obstacle_world_y[0],
-    color="black",
-    s=90,
-    label="True Obstacle center",
-    zorder=4,
-    alpha=1.0
-)
+multi_true_obstacle_scatters = []
+for i in range(num_obstacles):
+    sc = ax.scatter(
+        all_true_obstacles_world_x[i][0],
+        all_true_obstacles_world_y[i][0],
+        color="black",
+        s=90,
+        label="True Obstacle center" if i == 0 else None,
+        zorder=4,
+        alpha=1.0
+    )
+    multi_true_obstacle_scatters.append(sc)
 
+# Single scatter mapping all 3 estimated obstacles
 obstacle_scatter = ax.scatter(
-    obstacle_world_x[0],
-    obstacle_world_y[0],
-    color="black",
-    s=90,
-    label="Estimated Obstacle center",
+    [obs1_world_x[0], obs2_world_x[0], obs3_world_x[0]],
+    [obs1_world_y[0], obs2_world_y[0], obs3_world_y[0]],
+    color="magenta",
+    s=120,
+    label="Estimated Obstacles",
     zorder=5,
-    alpha=0.4
+    alpha=0.7
 )
 
 # Add success radius circle
-true_goal_radius = Circle((true_goal_world_x[0], true_goal_world_y[0]), 1.0, color='red', alpha=0.1)
+true_goal_radius = Circle((true_goal_world_x[0], true_goal_world_y[0]), base_env.goal_radius, color='red', alpha=0.1)
 ax.add_patch(true_goal_radius)
 
-goal_radius = Circle((goal_x, goal_y), 1.0, color='red', alpha=0.2)
+goal_radius = Circle((goal_x, goal_y), base_env.goal_radius, color='red', alpha=0.2)
 ax.add_patch(goal_radius)
 
-# Add collision boundary (termination when robot center enters this circle).
-true_obstacle_radius = Circle((true_obstacle_world_x[0], true_obstacle_world_y[0]), collision_distance, color='black', alpha=0.1)
-ax.add_patch(true_obstacle_radius)
+# Add collision boundary for true obstacles
+multi_true_obstacle_radii = []
+for i in range(num_obstacles):
+    radius_patch = Circle((all_true_obstacles_world_x[i][0], all_true_obstacles_world_y[i][0]), collision_distance, color='black', alpha=0.1)
+    ax.add_patch(radius_patch)
+    multi_true_obstacle_radii.append(radius_patch)
 
-obstacle_radius = Circle((obstacle_world_x[0], obstacle_world_y[0]), collision_distance, color='black', alpha=0.15)
-ax.add_patch(obstacle_radius)
+# Add estimated collision boundary for estimated obstacles
+obstacle_radii = []
+for _ in range(3):
+    r = Circle((0, 0), collision_distance, color='magenta', alpha=0.25)
+    ax.add_patch(r)
+    obstacle_radii.append(r)
 
 # Line for trajectory
 line, = ax.plot([], [], label="Car Path", color="blue", linewidth=2)
@@ -349,12 +408,21 @@ def update(frame):
     # Update trajectory line
     line.set_data(x_trajectory[:frame+1], y_trajectory[:frame+1])
 
-    # Update moving obstacle center and collision boundary
-    obstacle_scatter.set_offsets([[obstacle_world_x[frame], obstacle_world_y[frame]]])
-    obstacle_radius.set_center((obstacle_world_x[frame], obstacle_world_y[frame]))
+    # Update moving estimated obstacle centers
+    obstacle_scatter.set_offsets([
+        [obs1_world_x[frame], obs1_world_y[frame]],
+        [obs2_world_x[frame], obs2_world_y[frame]],
+        [obs3_world_x[frame], obs3_world_y[frame]]
+    ])
     
-    true_obstacle_scatter.set_offsets([[true_obstacle_world_x[frame], true_obstacle_world_y[frame]]])
-    true_obstacle_radius.set_center((true_obstacle_world_x[frame], true_obstacle_world_y[frame]))
+    # Update radii for the 3 estimated obstacles
+    obstacle_radii[0].set_center((obs1_world_x[frame], obs1_world_y[frame]))
+    obstacle_radii[1].set_center((obs2_world_x[frame], obs2_world_y[frame]))
+    obstacle_radii[2].set_center((obs3_world_x[frame], obs3_world_y[frame]))
+    
+    for i in range(num_obstacles):
+        multi_true_obstacle_scatters[i].set_offsets([[all_true_obstacles_world_x[i][frame], all_true_obstacles_world_y[i][frame]]])
+        multi_true_obstacle_radii[i].set_center((all_true_obstacles_world_x[i][frame], all_true_obstacles_world_y[i][frame]))
 
     goal_scatter.set_offsets([[goal_world_x[frame], goal_world_y[frame]]])
     goal_radius.set_center((goal_world_x[frame], goal_world_y[frame]))
@@ -374,8 +442,8 @@ def update(frame):
     if front_indicator:
         front_indicator.remove()
         
-    width = 2.0  # arbitrary visual width of car
-    length = 4.0 # visual length
+    width = base_env.car.lw * 2.0
+    length = base_env.car.lf + base_env.car.lb
     
     car_x = x_trajectory[frame]
     car_y = y_trajectory[frame]
@@ -419,8 +487,8 @@ def update(frame):
         steering_norm = 0.0
     steering_angle = steering_norm * base_env.car.max_steering
     
-    wheel_l = 0.8
-    wheel_w = 0.3
+    wheel_l = length * 0.4
+    wheel_w = width * 0.2
     
     wheel_corners = np.array([
         [-wheel_l/2, -wheel_w/2],
@@ -476,12 +544,12 @@ def update(frame):
     # Update title
     title.set_text(f"Ackermann Navigation with Obstacle - Step {frame}/{len(x_trajectory)-1}")
     
-    return line, car_rect, left_wheel, right_wheel, collision_pt_scatter, front_indicator, obstacle_scatter, obstacle_radius, info_text, title, true_obstacle_scatter, true_obstacle_radius, goal_scatter, goal_radius, true_goal_scatter, true_goal_radius
+    return line, car_rect, left_wheel, right_wheel, collision_pt_scatter, front_indicator, obstacle_scatter, info_text, title, goal_scatter, goal_radius, true_goal_scatter, true_goal_radius, *multi_true_obstacle_scatters, *multi_true_obstacle_radii, *obstacle_radii
 
 # Create animation
 num_frames = len(x_trajectory)
 ani = animation.FuncAnimation(fig, update, frames=num_frames, interval=80, 
-                             blit=False, repeat=True)
+                              blit=False, repeat=True)
 
 plt.tight_layout()
 plt.show()

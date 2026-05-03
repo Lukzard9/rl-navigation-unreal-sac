@@ -7,9 +7,9 @@ from gymnasium import spaces
 class AckermannSimulator(gymnasium.Env):
     metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 10}
 
-    def __init__(self, dt=0.1, render_mode=None, noise_goal_std=0.3, noise_obstacle_std=0.5,
-                 mass=1000.0, drag_coefficient=0.0, friction_coefficient=0.0, lf=1.5, lb=1.5,
-                 lw=1.0, max_acc=60.0 / 3.6, max_vel=60.0 / 3.6, max_steering=np.radians(30.0)):
+    def __init__(self, dt=0.1, render_mode=None, noise_goal_std=0.2, noise_obstacle_std=0.5,
+                 mass=3.0, drag_coefficient=0.0, friction_coefficient=0.0, lf=1.5, lb=1.5,
+                 lw=1.0, max_acc=10.0, max_vel=15.0, max_steering=np.radians(30.0)):
         
         # Mass of the car (kg), affects inertia and acceleration
         # Aerodynamic drag coefficient, resists motion quadratically with velocity
@@ -41,31 +41,39 @@ class AckermannSimulator(gymnasium.Env):
             max_steering=max_steering
         )
         
-        self.goal = (10.0, 10.0)  # x, y relative to car
-        self.abs_goal = np.array([10.0, 10.0], dtype=np.float32) # absolute world frame
+        self.goal = (100.0, 100.0)  # x, y relative to car
+        self.abs_goal = np.array([100.0, 100.0], dtype=np.float32) # absolute world frame
         
-        self.obstacle = (5.0, 5.0) # x, y relative to car
+        self.goal_radius = 2.5
+        
+        self.num_obstacles = 3
         self.obstacle_radius = 5.0 
-        self.obstacle_speed = np.random.uniform(0.6, 1.0)
-        self.obstacle_direction = 1.0
-        self.obstacle_max_offset = np.random.uniform(0.6, 0.9)
-        self.obstacle_min_offset = np.random.uniform(0.3, 0.5)
-        self.obstacle_center_world = np.array([5.0, 5.0], dtype=np.float32)
-        self.obstacle_world = np.array([5.0, 5.0], dtype=np.float32)
-        self.obstacle_unit_world = np.array([1.0, 0.0], dtype=np.float32)
-        self.obstacle_perp_unit_world = np.array([0.0, 1.0], dtype=np.float32)
-        self.obstacle_angle = 0.0
+        self.obstacle_speed = np.zeros(self.num_obstacles)
+        self.obstacle_direction = np.zeros(self.num_obstacles)
+        self.obstacle_max_offset = np.zeros(self.num_obstacles)
+        self.obstacle_min_offset = np.zeros(self.num_obstacles)
+        self.obstacle_center_world = np.zeros((self.num_obstacles, 2), dtype=np.float32)
+        self.obstacle_world = np.zeros((self.num_obstacles, 2), dtype=np.float32)
+        self.obstacle_unit_world = np.zeros((self.num_obstacles, 2), dtype=np.float32)
+        self.obstacle_perp_unit_world = np.zeros((self.num_obstacles, 2), dtype=np.float32)
+        self.obstacle_angle = np.zeros(self.num_obstacles)
+        
+        self.trajectory_type = ["ellipse"] * self.num_obstacles
+        self.line_direction = np.zeros((self.num_obstacles, 2), dtype=np.float32)
+        self.sine_amplitude = np.zeros(self.num_obstacles)
+        self.sine_direction = np.zeros((self.num_obstacles, 2), dtype=np.float32)
+        self.obstacles = np.zeros((self.num_obstacles, 2), dtype=np.float32)
 
         # Actions: [desired_velocity_normalized, steering_angle_normalized]
-        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
+        self.action_space = spaces.Box(low=np.float32(-1.0), high=np.float32(1.0), shape=(2,), dtype=np.float32)
         
-        # Observation: [goal_x, goal_y, obs_x, obs_y] (all relative)
+        # Observation: [goal_x, goal_y, obs1_x, obs1_y, obs2_x, obs2_y, obs3_x, obs3_y] (all relative)
         self.observation_space = spaces.Box( 
-            low=np.array([-200, -200, -200, -200]),
-            high=np.array([200,  200,  200,  200]),
+            low=np.array([-2000.0] * 8, dtype=np.float32),
+            high=np.array([2000.0] * 8, dtype=np.float32),
             dtype=np.float32
         )
-        self.max_steps = 1000
+        self.max_steps = 500
         self.current_step = 0
 
     def reset(self, seed=None, options=None):
@@ -75,58 +83,62 @@ class AckermannSimulator(gymnasium.Env):
         # Reset the car
         self.car.reset(position=[0.0, 0.0], orientation=0.0, vel=0.0)
 
-        goal_norm = np.random.uniform(90.0, 120.0)
-        goal_angle = np.random.uniform(-np.pi, np.pi)
-        rx = goal_norm * np.cos(goal_angle)
-        ry = goal_norm * np.sin(goal_angle)
+        distance = np.random.uniform(50.0, 65.0)
+        angle = np.random.uniform(0.0, 2.0 * np.pi)
+        rx = distance * np.cos(angle)
+        ry = distance * np.sin(angle)
+
+        goal_norm = np.hypot(rx, ry)
 
         self.abs_goal = np.array([rx, ry], dtype=np.float32)
         self.goal = (rx, ry)
         
-        t = np.random.uniform(0.4, 0.6)
-        spawn = np.array([t * rx, t * ry], dtype=np.float32)
+        t_ranges = [(0.25, 0.3), (0.4, 0.5), (0.5, 0.65)]
+        for i in range(self.num_obstacles):
+            t = np.random.uniform(*t_ranges[i])
+            spawn = np.array([t * rx, t * ry], dtype=np.float32)
 
-        self.obstacle_speed = np.random.uniform(0.6, 1.0)
-        self.obstacle_direction = 1.0 if np.random.rand() < 0.5 else -1.0
-        self.obstacle_max_offset = goal_norm * np.random.uniform(0.1, 0.3)
-        self.obstacle_min_offset = self.obstacle_max_offset * np.random.uniform(0.3, 0.7)
-        self.obstacle_angle = np.random.uniform(0, 2 * np.pi)
+            self.obstacle_speed[i] = np.random.uniform(0.6, 0.8)
+            self.obstacle_direction[i] = 1.0 if np.random.rand() < 0.5 else -1.0
+            self.obstacle_max_offset[i] = goal_norm * np.random.uniform(0.35, 0.55)
+            self.obstacle_min_offset[i] = self.obstacle_max_offset[i] * np.random.uniform(0.05, 0.15)
+            self.obstacle_angle[i] = np.random.uniform(0, 2 * np.pi)
 
-        if goal_norm > 1e-8:
-            base_unit = np.array([rx, ry], dtype=np.float32) / goal_norm
-            base_perp = np.array([-ry, rx], dtype=np.float32) / goal_norm
-        else:
-            base_unit = np.array([1.0, 0.0], dtype=np.float32)
-            base_perp = np.array([0.0, 1.0], dtype=np.float32)
+            if goal_norm > 1e-8:
+                base_unit = np.array([rx, ry], dtype=np.float32) / goal_norm
+                base_perp = np.array([-ry, rx], dtype=np.float32) / goal_norm
+            else:
+                base_unit = np.array([1.0, 0.0], dtype=np.float32)
+                base_perp = np.array([0.0, 1.0], dtype=np.float32)
+                
+            # Trajectory Center
+            orthogonal_offset = np.random.uniform(-1.0, 1.0) * goal_norm * 0.25
+            self.obstacle_center_world[i] = spawn + orthogonal_offset * base_perp
             
-        # Trajectory Center
-        orthogonal_offset = np.random.uniform(-0.5, 0.5) * goal_norm * 0.5
-        self.obstacle_center_world = spawn + orthogonal_offset * base_perp
-        
-        # Trajectory Orientation
-        ellipse_rotation = np.random.uniform(-np.pi / 4, np.pi / 4)
-        c, s = np.cos(ellipse_rotation), np.sin(ellipse_rotation)
-        self.obstacle_unit_world = c * base_unit + s * base_perp
-        self.obstacle_perp_unit_world = -s * base_unit + c * base_perp
+            # Trajectory Orientation
+            ellipse_rotation = np.random.uniform(-np.pi / 8, np.pi / 8)
+            c, s = np.cos(ellipse_rotation), np.sin(ellipse_rotation)
+            self.obstacle_unit_world[i] = c * base_unit + s * base_perp
+            self.obstacle_perp_unit_world[i] = -s * base_unit + c * base_perp
 
-        # Set initial obstacle position correctly on the trajectory
-        self.trajectory_type = np.random.choice(["ellipse", "line", "sine"])
-        
-        if self.trajectory_type == "ellipse":
-            self.obstacle_world = self.obstacle_center_world + (
-                self.obstacle_max_offset * np.cos(self.obstacle_angle) * self.obstacle_perp_unit_world +
-                self.obstacle_min_offset * np.sin(self.obstacle_angle) * self.obstacle_unit_world
-            )
-        elif self.trajectory_type == "line":
-            self.line_direction = self.obstacle_perp_unit_world * (1 if np.random.rand() < 0.5 else -1)
-            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * self.line_direction
-        else: # sine
-            self.sine_amplitude = self.obstacle_min_offset * 1.5
-            self.line_direction = self.obstacle_perp_unit_world * (1 if np.random.rand() < 0.5 else -1)
-            self.sine_direction = self.obstacle_unit_world
-            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * self.line_direction + self.sine_amplitude * np.cos(self.obstacle_angle * 2.0) * self.sine_direction
+            # Set initial obstacle position correctly on the trajectory
+            self.trajectory_type[i] = np.random.choice(["ellipse", "line", "sine"])
             
-        self.obstacle = (self.obstacle_world[0], self.obstacle_world[1])
+            if self.trajectory_type[i] == "ellipse":
+                self.obstacle_world[i] = self.obstacle_center_world[i] + (
+                    self.obstacle_max_offset[i] * np.cos(self.obstacle_angle[i]) * self.obstacle_perp_unit_world[i] +
+                    self.obstacle_min_offset[i] * np.sin(self.obstacle_angle[i]) * self.obstacle_unit_world[i]
+                )
+            elif self.trajectory_type[i] == "line":
+                self.line_direction[i] = self.obstacle_perp_unit_world[i] * (1 if np.random.rand() < 0.5 else -1)
+                self.obstacle_world[i] = self.obstacle_center_world[i] + self.obstacle_max_offset[i] * np.sin(self.obstacle_angle[i]) * self.line_direction[i]
+            else: # sine
+                self.sine_amplitude[i] = self.obstacle_min_offset[i] * 1.5
+                self.line_direction[i] = self.obstacle_perp_unit_world[i] * (1 if np.random.rand() < 0.5 else -1)
+                self.sine_direction[i] = self.obstacle_unit_world[i]
+                self.obstacle_world[i] = self.obstacle_center_world[i] + self.obstacle_max_offset[i] * np.sin(self.obstacle_angle[i]) * self.line_direction[i] + self.sine_amplitude[i] * np.cos(self.obstacle_angle[i] * 2.0) * self.sine_direction[i]
+                
+            self.obstacles[i] = self.obstacle_world[i]
 
         return self._get_observation(), {}
 
@@ -152,70 +164,88 @@ class AckermannSimulator(gymnasium.Env):
         self.goal = (new_goal_x, new_goal_y)
 
         # Direction Changes
-        if np.random.rand() < 0.005:
-            self.obstacle_direction *= -1.0
-            
-        # Oscillating Speed
-        current_speed = self.obstacle_speed * (1.0 + 0.5 * np.sin(self.current_step * self.dt))
+        for i in range(self.num_obstacles):
+            if np.random.rand() < 0.005:
+                self.obstacle_direction[i] *= -1.0
+                
+            # Oscillating Speed
+            current_speed = self.obstacle_speed[i] * (1.0 + 0.5 * np.sin(self.current_step * self.dt))
 
-        # Move obstacle in world frame along its trajectory.
-        self.obstacle_angle += self.obstacle_direction * current_speed * self.dt
-        if getattr(self, "trajectory_type", "ellipse") == "ellipse":
-            self.obstacle_world = self.obstacle_center_world + (
-                self.obstacle_max_offset * np.cos(self.obstacle_angle) * self.obstacle_perp_unit_world +
-                self.obstacle_min_offset * np.sin(self.obstacle_angle) * self.obstacle_unit_world
-            )
-        elif self.trajectory_type == "line":
-            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * getattr(self, "line_direction", self.obstacle_perp_unit_world)
-        else: # sine
-            self.obstacle_world = self.obstacle_center_world + self.obstacle_max_offset * np.sin(self.obstacle_angle) * getattr(self, "line_direction", self.obstacle_perp_unit_world) + getattr(self, "sine_amplitude", self.obstacle_min_offset * 1.5) * np.cos(self.obstacle_angle * 2.0) * getattr(self, "sine_direction", self.obstacle_unit_world)
+            # Move obstacle in world frame along its trajectory.
+            self.obstacle_angle[i] += self.obstacle_direction[i] * current_speed * self.dt
+            if self.trajectory_type[i] == "ellipse":
+                self.obstacle_world[i] = self.obstacle_center_world[i] + (
+                    self.obstacle_max_offset[i] * np.cos(self.obstacle_angle[i]) * self.obstacle_perp_unit_world[i] +
+                    self.obstacle_min_offset[i] * np.sin(self.obstacle_angle[i]) * self.obstacle_unit_world[i]
+                )
+            elif self.trajectory_type[i] == "line":
+                self.obstacle_world[i] = self.obstacle_center_world[i] + self.obstacle_max_offset[i] * np.sin(self.obstacle_angle[i]) * self.line_direction[i]
+            else: # sine
+                self.obstacle_world[i] = self.obstacle_center_world[i] + self.obstacle_max_offset[i] * np.sin(self.obstacle_angle[i]) * self.line_direction[i] + self.sine_amplitude[i] * np.cos(self.obstacle_angle[i] * 2.0) * self.sine_direction[i]
 
-        # Express obstacle world position in current car frame.
-        dx_obs_world = self.obstacle_world[0] - car_x
-        dy_obs_world = self.obstacle_world[1] - car_y
-        new_obs_x =  np.cos(yaw) * dx_obs_world + np.sin(yaw) * dy_obs_world
-        new_obs_y = -np.sin(yaw) * dx_obs_world + np.cos(yaw) * dy_obs_world
+            # Express obstacle world position in current car frame.
+            dx_obs_world = self.obstacle_world[i][0] - car_x
+            dy_obs_world = self.obstacle_world[i][1] - car_y
+            new_obs_x =  np.cos(yaw) * dx_obs_world + np.sin(yaw) * dy_obs_world
+            new_obs_y = -np.sin(yaw) * dx_obs_world + np.cos(yaw) * dy_obs_world
 
-        self.obstacle = (new_obs_x, new_obs_y)
+            self.obstacles[i] = [new_obs_x, new_obs_y]
+
+        # Array of distances to all 3 obstacles
+        distances_to_obstacles = np.linalg.norm(self.obstacles, axis=1)
         
         new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
-        
         distance_factor = (old_distance_to_goal - new_distance_to_goal) * 0.2
 
         angle_to_goal = atan2(new_goal_y, new_goal_x)
         goal_orientation_factor = np.cos(angle_to_goal)
         
-        distance_to_obstacle = np.hypot(new_obs_x, new_obs_y)
+        # Pre-calculate components for clean debugging
+        goal_lin = -0.0 * (new_distance_to_goal / 10.0)
+        goal_exp = 2.0 * np.exp(-3.0 * (new_distance_to_goal / 10.0))
+        orient_r = 1.0 * goal_orientation_factor
+        pot_r = 5.0 * distance_factor
+        
+        # Calculate obstacle penalties as arrays so we can index them for the print statement
+        obs_exp1 = 1.5 * np.exp(-3.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
+        obs_exp2 = 5.0 * np.exp(-10.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
+        obstacle_penalties = obs_exp1 + obs_exp2
 
         terminated = False
-        if new_distance_to_goal < 2.0 :
-            reward = 10.0 + 5.0 * (1.0 - abs(car_v/self.car.max_vel)) * (1.0 - abs(steering_angle/self.car.max_steering))
-        else:
-            reward = -2.0 * (new_distance_to_goal / 120.0) + 2.0 * np.exp(-3 * (new_distance_to_goal / 30.0)) + 2.0 * goal_orientation_factor + 5.0 * distance_factor - 1 * abs(action[1])
-            reward -= 3.0 * np.exp(-5.0 * ((distance_to_obstacle - self.obstacle_radius) / 30.0)) + 10.0 * np.exp(-10.0 * ((distance_to_obstacle - self.obstacle_radius) / 30.0))
-            # print(f"Step: {self.current_step}, Total: {reward:.2f};\n",
-            #       f"Reward --> Lin:{-2.0 * (new_distance_to_goal / 120.0):.2f}, Exp: {2.0 * np.exp(-3 * (new_distance_to_goal / 30.0)):.2f}, Orient: {2.0 * goal_orientation_factor:.2f}, Pot: {5.0 * distance_factor:.2f}, Wiggle: {-1 * abs(action[1]):.2f};\n",
-            #       f"Penalty --> Exp1: {-3.0 * np.exp(-5.0 * ((distance_to_obstacle - self.obstacle_radius) / 30.0)):.2f}, Exp2: {-10.0 * np.exp(-10.0 * ((distance_to_obstacle - self.obstacle_radius) / 30.0)):.2f}; ",
-            #     )
-
-        if distance_to_obstacle < self.obstacle_radius: # collision
-            reward -= 1000.0
+        if new_distance_to_goal < self.goal_radius:
+            base_win = 10.0 + 10.0 * (1.0 - abs(car_v) / self.car.max_vel)
+            stop_bonus = 100.0 if abs(car_v) <= 1.0 else 0.0
+            reward = base_win + stop_bonus
             terminated = True
+            print(f"\n[STEP {self.current_step}] GOAL REACHED!")
+            print(f"Total Reward: {reward:.3f} | Base Win: {base_win:.3f} | Stop Bonus: {stop_bonus:.3f}")
+            
+        else:
+            reward = goal_lin + goal_exp + orient_r + pot_r - np.sum(obstacle_penalties)
+            print(f"\n[STEP {self.current_step}] | Total Reward: {reward:.3f}")
+            print(f"  --> Goal Rewards | Lin: {goal_lin:>6.3f} | Exp: {goal_exp:>6.3f} | Orient: {orient_r:>6.3f} | Pot: {pot_r:>6.3f}")
+            print(f"  --> Obs 1 Pen    | Dist: {distances_to_obstacles[0]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[0]:.3f} | Exp2 (e-10.0): -{obs_exp2[0]:.3f} | Total: -{obstacle_penalties[0]:.3f}")
+            print(f"  --> Obs 2 Pen    | Dist: {distances_to_obstacles[1]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[1]:.3f} | Exp2 (e-10.0): -{obs_exp2[1]:.3f} | Total: -{obstacle_penalties[1]:.3f}")
+            print(f"  --> Obs 3 Pen    | Dist: {distances_to_obstacles[2]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[2]:.3f} | Exp2 (e-10.0): -{obs_exp2[2]:.3f} | Total: -{obstacle_penalties[2]:.3f}")
 
-        reward = reward / 10.0
+        if np.any(distances_to_obstacles < self.obstacle_radius): 
+            reward -= 100.0
+            terminated = True
+            print(f"!!! COLLISION DETECTED !!! Penalty applied. New Total Reward: {reward:.3f}")
+
         truncated = self.current_step >= self.max_steps
-        
+
         return self._get_observation(), reward, terminated, truncated, self._get_info()
 
     def _get_observation(self):
-        goal_x, goal_y = self.goal
-        obs_x, obs_y = self.obstacle
+        obs = np.zeros(8, dtype=np.float32)
+        obs[0], obs[1] = self.goal
+        obs[2:8] = self.obstacles.flatten()
 
-        obs = np.array([goal_x, goal_y, obs_x, obs_y], dtype=np.float32)
         if self.noise_goal_std > 0:
             obs[:2] += np.random.normal(0, self.noise_goal_std, size=2)
         if self.noise_obstacle_std > 0:
-            obs[2:4] += np.random.normal(0, self.noise_obstacle_std, size=2)
+            obs[2:8] += np.random.normal(0, self.noise_obstacle_std, size=6)
             
         return obs
 
@@ -223,11 +253,12 @@ class AckermannSimulator(gymnasium.Env):
         return {
             "distance_to_goal": np.hypot(self.goal[0], self.goal[1]),
             "angle_to_goal": atan2(self.goal[1], self.goal[0]),
-            "distance_to_obstacle": np.hypot(self.obstacle[0], self.obstacle[1])
+            # Return the minimum distance so your inference script logging works cleanly
+            "distance_to_obstacle": np.linalg.norm(self.obstacles, axis=1).min()
         }
     
 class AckermannCar:
-    def __init__(self, mass=1000., drag_coefficient=0.3, friction_coefficient=0.015, lf=1.5, lb=1.5, lw=1.0, dt=0.05, max_acc=4.0, max_vel=36.0, max_steering=np.pi/4):
+    def __init__(self, mass=3.0, drag_coefficient=0.01, friction_coefficient=0.015, lf=1.5, lb=1.5, lw=1.0, dt=0.05, max_acc=10.0, max_vel=15.0, max_steering=np.pi/4):
         """
         Initialize car parameters.
         """
