@@ -19,37 +19,7 @@ from torchrl.data.replay_buffers.samplers import SliceSampler
 from torchrl.record.loggers.tensorboard import TensorboardLogger
 
 from ackermann_simulator import AckermannSimulator
-
-# ENVIRONMENT PARAMS
-OBS_DIM = 8 #[rel_goal_x, rel_goal_y, rel_obs_x, rel_obs_y, rel_obs2_x, rel_obs2_y, rel_obs3_x, rel_obs3_y]
-ACTION_DIM = 2 #[v, omega]
-COLLISION_DISTANCE = 5.0
-GOAL_DISTANCE = 2.5
-
-# NETWORK PARAMS
-HIDDEN_DIM = 256 # Size of the GRU hidden state
-GRU_LAYERS = 2
-
-# TRAINING PARAMS
-TOTAL_FRAMES = 3_000_000
-FRAMES_PER_BATCH = 1000
-INIT_RANDOM_FRAMES = 2000
-UPDATES_PER_BATCH = 20
-EVAL_INTERVAL = 25_000
-
-# REPLAY BUFFER PARAMS
-BUFFER_SIZE = 1_000_000
-BATCH_SIZE = 2048
-SEQ_LEN = 32
-BURN_IN_LEN = 10
-
-# ALGORITHM PARAMS
-GAMMA = 0.99
-EPS = 0.99 # Soft update
-TARGET_ENTROPY = -2.0
-LR_ACTOR = 3e-4
-LR_CRITIC = 3e-4
-LR_ALPHA = 3e-4
+from config import ACTION_DIM, BATCH_SIZE, BUFFER_SIZE, BURN_IN_LEN, COLLISION_DISTANCE, EVAL_INTERVAL, EPS, FRAMES_PER_BATCH, GAMMA, GOAL_DISTANCE, GRU_LAYERS, HIDDEN_DIM, INIT_RANDOM_FRAMES, LR_ACTOR, LR_ALPHA, LR_CRITIC, OBS_DIM, SEQ_LEN, TARGET_ENTROPY, TOTAL_FRAMES, UPDATES_PER_BATCH
 
 class ActorFeatureExtractor(nn.Module):
     def __init__(self, obs_dim, hidden_dim=HIDDEN_DIM):

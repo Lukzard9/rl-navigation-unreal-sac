@@ -15,11 +15,7 @@ from tensordict.nn import TensorDictModule, TensorDictSequential
 from tensordict import TensorDict
 
 from ackermann_simulator import AckermannSimulator
-
-OBS_DIM = 8  # [goal_x, goal_y, obs_x, obs_y, obs2_x, obs2_y, obs3_x, obs3_y]
-ACTION_DIM = 2
-HIDDEN_DIM = 256
-GRU_LAYERS = 2
+from config import ACTION_DIM, GRU_LAYERS, HIDDEN_DIM, OBS_DIM
 
 class ActorFeatureExtractor(nn.Module):
     def __init__(self, obs_dim, hidden_dim=HIDDEN_DIM):
@@ -95,8 +91,8 @@ def remap_legacy_actor_keys(state_dict):
     return remapped
 
 parser = argparse.ArgumentParser(description="Run moving obstacle inference animation.")
-parser.add_argument("model", type=int, nargs="?", default=2, choices=list(range(1, 21)),
-                    help="Model version to load: 1 (100k), 2 (200k), ..., 20 (2M). Default is 2 (200k).")
+parser.add_argument("model", type=int, nargs="?", default=2, choices=list(range(1, 31)),
+                    help="Model version to load: 1 (100k), 2 (200k), ..., 30 (3M). Default is 2 (200k).")
 args = parser.parse_args()
 
 model_files = {
@@ -119,7 +115,17 @@ model_files = {
     17: "ackerman_noise_1700000.pth",
     18: "ackerman_noise_1800000.pth",
     19: "ackerman_noise_1900000.pth",
-    20: "ackerman_noise_2000000.pth"
+    20: "ackerman_noise_2000000.pth",
+    21: "ackerman_noise_2100000.pth",
+    22: "ackerman_noise_2200000.pth",
+    23: "ackerman_noise_2300000.pth",
+    24: "ackerman_noise_2400000.pth",
+    25: "ackerman_noise_2500000.pth",
+    26: "ackerman_noise_2600000.pth",
+    27: "ackerman_noise_2700000.pth",
+    28: "ackerman_noise_2800000.pth",
+    29: "ackerman_noise_2900000.pth",
+    30: "ackerman_noise_3000000.pth",
 }
 model_path = model_files[args.model]
 
