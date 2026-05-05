@@ -197,22 +197,22 @@ class AckermannSimulator(gymnasium.Env):
         goal_orientation_factor = np.cos(angle_to_goal)
         
         goal_lin = -0.3 * (new_distance_to_goal / 10.0)
-        goal_exp = 0.8 * np.exp(-3.0 * (new_distance_to_goal / 10.0))
-        orient_r = 0.8 * goal_orientation_factor
-        pot_r = 5.0 * distance_factor
+        goal_exp = 0.0 * np.exp(-3.0 * (new_distance_to_goal / 10.0))
+        orient_r = 0.5 * goal_orientation_factor * ((self.max_steps - self.current_step) / self.max_steps)
+        pot_r = 2.0 * distance_factor
         steering_p = -0.5 * (action[1]**2)
         
-        obs_exp1 = 1.0 * np.exp(-3.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
+        obs_exp1 = 3.0 * np.exp(-3.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
         obs_exp2 = 5.0 * np.exp(-10.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
         obstacle_penalties = obs_exp1 + obs_exp2
 
         terminated = False
         if new_distance_to_goal < self.goal_radius:
-            base_win = 50.0 + 500.0 * (1.0 - abs(car_v) / self.car.max_vel)
-            reward = base_win
+            win_bonus = 50.0 + 500.0 * (1.0 - abs(car_v) / self.car.max_vel)
+            reward = win_bonus
             terminated = True
             # print(f"\n[STEP {self.current_step}] GOAL REACHED!")
-            # print(f"Total Reward: {reward:.3f} | Base Win: {base_win:.3f}")
+            # print(f"Total Reward: {reward:.3f} | Final vel: {car_v:.3f} | Vel bonus: {win_bonus - 50.0:.3f}")
             
         else:
             reward = goal_lin + goal_exp + orient_r + pot_r + steering_p - np.sum(obstacle_penalties)
