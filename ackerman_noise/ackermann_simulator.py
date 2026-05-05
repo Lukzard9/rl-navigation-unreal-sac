@@ -73,7 +73,7 @@ class AckermannSimulator(gymnasium.Env):
             high=np.array([2000.0] * 8, dtype=np.float32),
             dtype=np.float32
         )
-        self.max_steps = 500
+        self.max_steps = 300
         self.current_step = 0
 
     def reset(self, seed=None, options=None):
@@ -201,37 +201,37 @@ class AckermannSimulator(gymnasium.Env):
         goal_orientation_factor = np.cos(angle_to_goal)
         
         # Pre-calculate components for clean debugging
-        goal_lin = -0.0 * (new_distance_to_goal / 10.0)
-        goal_exp = 2.0 * np.exp(-3.0 * (new_distance_to_goal / 10.0))
-        orient_r = 1.0 * goal_orientation_factor
+        goal_lin = -0.3 * (new_distance_to_goal / 10.0)
+        goal_exp = 0.8 * np.exp(-3.0 * (new_distance_to_goal / 10.0))
+        orient_r = 0.8 * goal_orientation_factor
         pot_r = 5.0 * distance_factor
+        steering_p = -0.5 * (action[1]**2)
         
         # Calculate obstacle penalties as arrays so we can index them for the print statement
-        obs_exp1 = 1.5 * np.exp(-3.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
+        obs_exp1 = 1.0 * np.exp(-3.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
         obs_exp2 = 5.0 * np.exp(-10.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
         obstacle_penalties = obs_exp1 + obs_exp2
 
         terminated = False
         if new_distance_to_goal < self.goal_radius:
-            base_win = 10.0 + 10.0 * (1.0 - abs(car_v) / self.car.max_vel)
-            stop_bonus = 100.0 if abs(car_v) <= 1.0 else 0.0
-            reward = base_win + stop_bonus
+            base_win = 50.0 + 500.0 * (1.0 - abs(car_v) / self.car.max_vel)
+            reward = base_win
             terminated = True
-            print(f"\n[STEP {self.current_step}] GOAL REACHED!")
-            print(f"Total Reward: {reward:.3f} | Base Win: {base_win:.3f} | Stop Bonus: {stop_bonus:.3f}")
+            # print(f"\n[STEP {self.current_step}] GOAL REACHED!")
+            # print(f"Total Reward: {reward:.3f} | Base Win: {base_win:.3f}")
             
         else:
-            reward = goal_lin + goal_exp + orient_r + pot_r - np.sum(obstacle_penalties)
-            print(f"\n[STEP {self.current_step}] | Total Reward: {reward:.3f}")
-            print(f"  --> Goal Rewards | Lin: {goal_lin:>6.3f} | Exp: {goal_exp:>6.3f} | Orient: {orient_r:>6.3f} | Pot: {pot_r:>6.3f}")
-            print(f"  --> Obs 1 Pen    | Dist: {distances_to_obstacles[0]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[0]:.3f} | Exp2 (e-10.0): -{obs_exp2[0]:.3f} | Total: -{obstacle_penalties[0]:.3f}")
-            print(f"  --> Obs 2 Pen    | Dist: {distances_to_obstacles[1]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[1]:.3f} | Exp2 (e-10.0): -{obs_exp2[1]:.3f} | Total: -{obstacle_penalties[1]:.3f}")
-            print(f"  --> Obs 3 Pen    | Dist: {distances_to_obstacles[2]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[2]:.3f} | Exp2 (e-10.0): -{obs_exp2[2]:.3f} | Total: -{obstacle_penalties[2]:.3f}")
+            reward = goal_lin + goal_exp + orient_r + pot_r + steering_p - np.sum(obstacle_penalties)
+            # print(f"\n[STEP {self.current_step}] | Total Reward: {reward:.3f}")
+            # print(f"  --> Goal Rewards | Lin: {goal_lin:>6.3f} | Exp: {goal_exp:>6.3f} | Orient: {orient_r:>6.3f} | Pot: {pot_r:>6.3f} | Steering: {steering_p:>6.3f}")
+            # print(f"  --> Obs 1 Pen    | Dist: {distances_to_obstacles[0]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[0]:.3f} | Exp2 (e-10.0): -{obs_exp2[0]:.3f} | Total: -{obstacle_penalties[0]:.3f}")
+            # print(f"  --> Obs 2 Pen    | Dist: {distances_to_obstacles[1]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[1]:.3f} | Exp2 (e-10.0): -{obs_exp2[1]:.3f} | Total: -{obstacle_penalties[1]:.3f}")
+            # print(f"  --> Obs 3 Pen    | Dist: {distances_to_obstacles[2]:>5.2f}m | Exp1 (e-3.0): -{obs_exp1[2]:.3f} | Exp2 (e-10.0): -{obs_exp2[2]:.3f} | Total: -{obstacle_penalties[2]:.3f}")
 
         if np.any(distances_to_obstacles < self.obstacle_radius): 
-            reward -= 100.0
+            reward -= 1000.0
             terminated = True
-            print(f"!!! COLLISION DETECTED !!! Penalty applied. New Total Reward: {reward:.3f}")
+            # print(f"!!! COLLISION DETECTED !!! Penalty applied. New Total Reward: {reward:.3f}")
 
         truncated = self.current_step >= self.max_steps
 
