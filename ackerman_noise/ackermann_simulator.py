@@ -27,7 +27,6 @@ class AckermannSimulator(gymnasium.Env):
         self.noise_goal_std = noise_goal_std
         self.noise_obstacle_std = noise_obstacle_std
         
-        # Initialize the Ackermann car model
         self.car = AckermannCar(
             mass=mass, 
             drag_coefficient=drag_coefficient, 
@@ -80,7 +79,6 @@ class AckermannSimulator(gymnasium.Env):
         super().reset(seed=seed)
         self.current_step = 0
 
-        # Reset the car
         self.car.reset(position=[0.0, 0.0], orientation=0.0, vel=0.0)
 
         distance = np.random.uniform(50.0, 65.0)
@@ -121,7 +119,7 @@ class AckermannSimulator(gymnasium.Env):
             self.obstacle_unit_world[i] = c * base_unit + s * base_perp
             self.obstacle_perp_unit_world[i] = -s * base_unit + c * base_perp
 
-            # Set initial obstacle position correctly on the trajectory
+            # Set initial obstacle position on the trajectory
             self.trajectory_type[i] = np.random.choice(["ellipse", "line", "sine"])
             
             if self.trajectory_type[i] == "ellipse":
@@ -151,7 +149,6 @@ class AckermannSimulator(gymnasium.Env):
         desired_velocity = action[0] * self.car.max_vel
         steering_angle = action[1] * self.car.max_steering
         
-        # Move the car using Ackermann kinematics
         pose, yaw = self.car.move(desired_velocity, steering_angle)
         car_x, car_y = pose
         car_v = self.car.velocity
@@ -191,7 +188,6 @@ class AckermannSimulator(gymnasium.Env):
 
             self.obstacles[i] = [new_obs_x, new_obs_y]
 
-        # Array of distances to all 3 obstacles
         distances_to_obstacles = np.linalg.norm(self.obstacles, axis=1)
         
         new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
@@ -200,14 +196,12 @@ class AckermannSimulator(gymnasium.Env):
         angle_to_goal = atan2(new_goal_y, new_goal_x)
         goal_orientation_factor = np.cos(angle_to_goal)
         
-        # Pre-calculate components for clean debugging
         goal_lin = -0.3 * (new_distance_to_goal / 10.0)
         goal_exp = 0.8 * np.exp(-3.0 * (new_distance_to_goal / 10.0))
         orient_r = 0.8 * goal_orientation_factor
         pot_r = 5.0 * distance_factor
         steering_p = -0.5 * (action[1]**2)
         
-        # Calculate obstacle penalties as arrays so we can index them for the print statement
         obs_exp1 = 1.0 * np.exp(-3.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
         obs_exp2 = 5.0 * np.exp(-10.0 * ((distances_to_obstacles - self.obstacle_radius) / 10.0))
         obstacle_penalties = obs_exp1 + obs_exp2
@@ -253,7 +247,6 @@ class AckermannSimulator(gymnasium.Env):
         return {
             "distance_to_goal": np.hypot(self.goal[0], self.goal[1]),
             "angle_to_goal": atan2(self.goal[1], self.goal[0]),
-            # Return the minimum distance so your inference script logging works cleanly
             "distance_to_obstacle": np.linalg.norm(self.obstacles, axis=1).min()
         }
     
