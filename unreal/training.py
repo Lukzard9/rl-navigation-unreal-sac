@@ -29,22 +29,33 @@ if torch.cuda.is_available():
     torch.backends.cudnn.benchmark = True
 
 class MultiModalActorExtractor(nn.Module):
-    def __init__(self, cnn_out_dim=6, goal_dim=2, hidden_dim=HIDDEN_DIM):
+    def __init__(self, obs_dim=OBS_DIM, hidden_dim=HIDDEN_DIM):
         super().__init__()
         self.cnn = nn.Sequential(
-            nn.Conv2d(4, 32, kernel_size=8, stride=4), 
-            nn.ReLU(),
-            nn.Conv2d(32, 64, kernel_size=4, stride=2), 
-            nn.ReLU(),
-            nn.Conv2d(64, 64, kernel_size=3, stride=1), 
-            nn.ReLU(),
-            nn.AdaptiveAvgPool2d((1, 1)),
+            # Input: 4x128x128 (RGB+Depth)
+            nn.Conv2d(4, 32, kernel_size=8, stride=4, padding=2), 
+            nn.ReLU(),# Output: 32x32x32
+            nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=1), 
+            nn.ReLU(),# Output: 64x16x16
+            nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1), 
+            nn.ReLU(),# Output: 128x8x8
+            nn.Conv2d(128, 256, kernel_size=3, stride=2, padding=1), 
+            nn.ReLU(),# Output: 256x4x4
             nn.Flatten(),
-            nn.Linear(64, cnn_out_dim), 
+            nn.Linear(256 * 4 * 4, 256),
+            nn.LayerNorm(256),
             nn.ReLU()
         )
+       
+        self.goal_expander = nn.Sequential(
+            nn.Linear(obs_dim, 64),
+            nn.ReLU(),
+            nn.Linear(64, 64),
+            nn.ReLU()
+        )
+
         self.fc = nn.Sequential(
-            nn.Linear(cnn_out_dim + goal_dim, hidden_dim),
+            nn.Linear(256 + 64, hidden_dim),
             nn.LayerNorm(hidden_dim)
         )
 
@@ -55,8 +66,8 @@ class MultiModalActorExtractor(nn.Module):
         
         cnn_features = self.cnn(img)
         cnn_features = cnn_features.view(*batch_shape, -1)
-        
-        combined = torch.cat([cnn_features, goal], dim=-1)
+        expanded_goal = self.goal_expander(goal)
+        combined = torch.cat([cnn_features, expanded_goal], dim=-1)
         return self.fc(combined)
 
 class ActorHead(nn.Module):
@@ -105,7 +116,7 @@ actor_gru = GRUModule(
 
 actor_module = TensorDictSequential(
     TensorDictModule(
-        MultiModalActorExtractor(cnn_out_dim=6, goal_dim=2, hidden_dim=HIDDEN_DIM), 
+        MultiModalActorExtractor(obs_dim=OBS_DIM, hidden_dim=HIDDEN_DIM), 
         in_keys=["rgb", "depth", "goal"],
         out_keys=["actor_features"]
     ),
