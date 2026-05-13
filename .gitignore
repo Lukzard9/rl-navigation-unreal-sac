@@ -2,3 +2,4 @@
 **/tb_logs
 modelkeep*
 *.pth
+*.png
