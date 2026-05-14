@@ -3,3 +3,4 @@
 modelkeep*
 *.pth
 *.png
+*.npy
