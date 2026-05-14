@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 import numpy as np
 import re
-import os
 from pathlib import Path
 from tqdm import tqdm
 import gymnasium as gym
@@ -86,14 +85,15 @@ class CriticFeatureExtractor(nn.Module):
     def __init__(self, obs_dim=OBS_DIM, hidden_dim=HIDDEN_DIM):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(obs_dim, 256),
+            nn.Linear(obs_dim + 4, 256),
             nn.ReLU(),
             nn.Linear(256, 256),
             nn.ReLU(),
             nn.Linear(256, hidden_dim),
             nn.LayerNorm(hidden_dim)
         )
-    def forward(self, obs):
+    def forward(self, goal_polar, critic_state):
+        obs = torch.cat([goal_polar, critic_state], dim=-1)
         return self.net(obs)
 
 class CriticHead(nn.Module):
@@ -145,7 +145,7 @@ critic_gru = GRUModule(
 critic_module = TensorDictSequential(
     TensorDictModule(
         CriticFeatureExtractor(OBS_DIM, HIDDEN_DIM), 
-        in_keys=["goal"], out_keys=["critic_features"]
+        in_keys=["goal_polar", "critic_state"], out_keys=["critic_features"]
     ),
     critic_gru,
     TensorDictModule(
@@ -171,7 +171,9 @@ class PermuteImageWrapper(gym.ObservationWrapper):
                 shape=(1, 128, 128),
                 dtype=obs_space["depth"].dtype
             ),
-            "goal": obs_space["goal"]
+            "goal": obs_space["goal"],
+            "goal_polar": obs_space["goal_polar"],
+            "critic_state": obs_space["critic_state"]
         })
 
     def observation(self, obs):
@@ -318,7 +320,7 @@ for i, batch in enumerate(collector):
 
             target_updater.step()
 
-            if update_idx == UPDATES_PER_BATCH - 1:
+            if update_idx == UPDATES_PER_BATCH - 1 or update_idx == UPDATES_PER_BATCH // 2:
                 logger.log_scalar("loss/actor", loss_dict["loss_actor"].item(), step=total_frames)
                 logger.log_scalar("loss/critic", loss_dict["loss_qvalue"].item(), step=total_frames)
                 logger.log_scalar("loss/alpha", loss_dict["loss_alpha"].item(), step=total_frames)
