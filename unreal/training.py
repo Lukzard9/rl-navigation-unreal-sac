@@ -1,3 +1,5 @@
+from collections import deque
+
 import torch
 import torch.nn as nn
 import numpy as np
@@ -12,7 +14,7 @@ from tensordict import TensorDictBase
 
 from torchrl.envs import GymWrapper, TransformedEnv, InitTracker
 from torchrl.envs.utils import set_exploration_type, ExplorationType
-from torchrl.envs.transforms import BurnInTransform, Transform
+from torchrl.envs.transforms import BurnInTransform, RewardSum, Transform
 from torchrl.modules import NormalParamExtractor, TanhNormal, ProbabilisticActor, GRUModule, set_recurrent_mode
 from torchrl.objectives import SACLoss, SoftUpdate
 from torchrl.collectors import Collector
@@ -189,6 +191,7 @@ env = TransformedEnv(
 )
 env.append_transform(actor_gru.make_tensordict_primer())
 env.append_transform(critic_gru.make_tensordict_primer())
+env.append_transform(RewardSum())
 
 actor_burn_in_module = TensorDictSequential(
     actor_module[0],
@@ -234,7 +237,7 @@ collector = Collector(
     total_frames=TOTAL_FRAMES,
     init_random_frames=INIT_RANDOM_FRAMES,
     device=device,
-    storing_device=device
+    storing_device="cpu"
 )
 
 loss = SACLoss(
@@ -279,6 +282,9 @@ exp_name = get_next_exp_name()
 logger = TensorboardLogger(exp_name=exp_name)
 print(f"TensorBoard run name: {exp_name}")
 
+rolling_rewards = deque(maxlen=20) 
+total_episodes = 0
+
 for i, batch in enumerate(collector):
     current_frames = batch.numel()
     total_frames += current_frames
@@ -290,7 +296,7 @@ for i, batch in enumerate(collector):
 
             sampled_batch = replay_buffer.sample()
             
-            # sampled_batch = sampled_batch.to(device, non_blocking=True)
+            sampled_batch = sampled_batch.to(device, non_blocking=True)
             # sampled_batch = burn_in_transform(sampled_batch)
             
             # if update_idx == 0:
@@ -320,7 +326,7 @@ for i, batch in enumerate(collector):
 
             target_updater.step()
 
-            if update_idx == UPDATES_PER_BATCH - 1 or update_idx == UPDATES_PER_BATCH // 2:
+            if update_idx == UPDATES_PER_BATCH - 1:
                 logger.log_scalar("loss/actor", loss_dict["loss_actor"].item(), step=total_frames)
                 logger.log_scalar("loss/critic", loss_dict["loss_qvalue"].item(), step=total_frames)
                 logger.log_scalar("loss/alpha", loss_dict["loss_alpha"].item(), step=total_frames)
@@ -344,62 +350,81 @@ for i, batch in enumerate(collector):
                     logger.log_scalar("debug/gru_actor_hidden_max", rec_a.abs().max().item(), step=total_frames)
                     logger.log_scalar("debug/gru_actor_hidden_mean", rec_a.abs().mean().item(), step=total_frames)
     
-    # Evaluation
-    if total_frames > 0 and total_frames >= next_eval_frame:
-        next_eval_frame += eval_interval
-        with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
-            eval_rewards = []
-            eval_lengths = []
-            successes = 0
-            timeouts = 0
-            for _ in range(10):
-                # TorchRL handles env(CPU) + actor(GPU) device logic internally
-                eval_rollout = env.rollout(max_steps=1000, policy=actor)
-                
-                # Copy back to CPU safely
-                eval_rollout = eval_rollout.to("cpu")
-                
-                eval_reward = eval_rollout["next", "reward"].sum().item()
-                eval_rewards.append(eval_reward)
-                eval_lengths.append(eval_rollout.shape[0])
-                
-                goals = eval_rollout["next", "goal"]
-                distances = torch.hypot(goals[..., 0], goals[..., 1])
-                min_distance = distances.min().item()
-                final_goal_dist = distances[-1].item()
-                
-                terminated = bool(eval_rollout["next", "terminated"][-1].item())
-                truncated = bool(eval_rollout["next", "truncated"][-1].item())
-                
-                if terminated:
-                    successes += 1
-                elif truncated:
-                    timeouts += 1
-                else:
-                    if min_distance < GOAL_DISTANCE:
-                        successes += 1
-                    else:
-                        timeouts += 1
+    if i % 4 == 0:
+        dones = batch.get(("next", "done")).squeeze(-1)
+        if dones.any():
+            finished_episode_rewards = batch["next", "episode_reward"].squeeze(-1)[dones]
             
-            collector.reset()
+            rolling_rewards.extend(finished_episode_rewards.tolist())
+            total_episodes += len(finished_episode_rewards)
             
-            eval_reward = np.mean(eval_rewards)
-            episode_length = np.mean(eval_lengths)
+            smoothed_proxy_score = np.mean(rolling_rewards)
             
-            logger.log_scalar("eval/total_reward", eval_reward, step=total_frames)
-            logger.log_scalar("eval/episode_length", episode_length, step=total_frames)
-            logger.log_scalar("eval/success_rate", successes / 10, step=total_frames)
-            # logger.log_scalar("eval/crash_rate", crashes / 10, step=total_frames)
-            logger.log_scalar("eval/timeout_rate", timeouts / 10, step=total_frames)
-            # logger.log_scalar("eval/failure_rate", failures / 10, step=total_frames)
-            print(
-                f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Avg Length: {episode_length:.1f}"
-                f" | Success: {successes}/10 | Timeout: {timeouts}/10"
-            )
-            # print(
-            #     f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Avg Length: {episode_length:.1f}"
-            #     f" | Success: {successes}/10 | Crash: {crashes}/10 | Timeout: {timeouts}/10"
-            # )
+            print(f"Batch: {i} | Total Episodes: {total_episodes} | "
+                f"Latest Ep Reward: {finished_episode_rewards[-1].item():.2f} | "
+                f"Smoothed Proxy (Last {len(rolling_rewards)}): {smoothed_proxy_score:.2f}")
+    
+    # # Evaluation
+    # if total_frames > 0 and total_frames >= next_eval_frame:
+    #     next_eval_frame += eval_interval
+    #     with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
+    #         eval_rewards = []
+    #         eval_lengths = []
+    #         successes = 0
+    #         timeouts = 0
+    #         crashes = 0
+    #         for _ in range(10):
+    #             # TorchRL handles env(CPU) + actor(GPU) device logic internally
+    #             eval_rollout = env.rollout(max_steps=1000, policy=actor)
+                
+    #             # Copy back to CPU safely
+    #             eval_rollout = eval_rollout.to("cpu")
+                
+    #             eval_reward = eval_rollout["next", "reward"].sum().item()
+    #             eval_rewards.append(eval_reward)
+    #             eval_lengths.append(eval_rollout.shape[0])
+                
+    #             goals = eval_rollout["next", "goal"]
+    #             distances = torch.hypot(goals[..., 0], goals[..., 1])
+    #             min_distance = distances.min().item()
+    #             final_goal_dist = distances[-1].item()
+                
+    #             terminated = bool(eval_rollout["next", "terminated"][-1].item())
+    #             truncated = bool(eval_rollout["next", "truncated"][-1].item())
+    #             last_step_reward = eval_rollout["next", "reward"][-1].item()
+                
+    #             if terminated:
+    #                 if last_step_reward < -100:
+    #                     crashes += 1
+    #                 else:
+    #                     successes += 1
+    #             elif truncated:
+    #                 timeouts += 1
+    #             else:
+    #                 if min_distance < GOAL_DISTANCE:
+    #                     successes += 1
+    #                 else:
+    #                     timeouts += 1
+            
+    #         collector.reset()
+            
+    #         eval_reward = np.mean(eval_rewards)
+    #         episode_length = np.mean(eval_lengths)
+            
+    #         logger.log_scalar("eval/total_reward", eval_reward, step=total_frames)
+    #         logger.log_scalar("eval/episode_length", episode_length, step=total_frames)
+    #         logger.log_scalar("eval/success_rate", successes / 10.0, step=total_frames)
+    #         logger.log_scalar("eval/crash_rate", crashes / 10.0, step=total_frames)
+    #         logger.log_scalar("eval/timeout_rate", timeouts / 10.0, step=total_frames)
+
+    #         print(
+    #             f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Avg Length: {episode_length:.1f}"
+    #             f" | Success: {successes}/10 | Crash: {crashes}/10 | Timeout: {timeouts}/10"
+    #         )
+    #         # print(
+    #         #     f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Avg Length: {episode_length:.1f}"
+    #         #     f" | Success: {successes}/10 | Crash: {crashes}/10 | Timeout: {timeouts}/10"
+    #         # )
     if total_frames % 100_000 == 0:
         torch.save(actor.state_dict(), f"ackerman_noise_{total_frames}.pth")            
     
