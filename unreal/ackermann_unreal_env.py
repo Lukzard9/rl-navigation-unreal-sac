@@ -207,7 +207,6 @@ class AckermannUnrealEnv(gym.Env):
 
         self._ue_env.reset("ObstacleResetManager(ObstacleResetManagerSDT)")
         
-        # print(f"\n[ENV DEBUG - RESET] Car Pos: (0,0,0) | Goal: ({rx},{ry}) | UE Connected: {ue_hit}")
         
         return obs, info
 
@@ -238,15 +237,15 @@ class AckermannUnrealEnv(gym.Env):
         angle_to_goal = atan2(new_goal_y, new_goal_x)
         goal_orientation_factor = np.cos(angle_to_goal)
         
-        goal_lin = -0.3 * (new_distance_to_goal / 10.0)
-        goal_exp = 0.0 * np.exp(-3.0 * (new_distance_to_goal / 10.0))
+        goal_lin = -0.3 * (new_distance_to_goal / 10.0) /10
+        goal_exp = 0.5 * np.exp(-3.0 * (new_distance_to_goal / 10.0)) /10
         orient_r = 0.5 * goal_orientation_factor * ((self.max_steps - self.current_step) / self.max_steps)
-        pot_r = 2.0 * distance_factor
+        pot_r = 7.0 * distance_factor
         steering_p = -0.5 * (action[1]**2)
 
         terminated = False
         if new_distance_to_goal < self.goal_radius:
-            win_bonus = 100.0 + 1000.0 * (1.0 - abs(car_v) / self.car.max_vel)
+            win_bonus = 50.0 + 100.0 * (1.0 - abs(car_v) / self.car.max_vel)
             reward = win_bonus
             terminated = True
         else:
@@ -257,6 +256,11 @@ class AckermannUnrealEnv(gym.Env):
         truncated = self.current_step >= self.max_steps
 
         obs, ue_hit = self._sync_unreal()
+
+        if ue_hit:
+            reward -= 200.0
+            terminated = True
+
         self._last_observation = obs
         info = self._build_info(terminated=terminated, truncated=truncated)
         info["ue_hit"] = ue_hit
