@@ -8,7 +8,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from syndatatoolbox_api.environment import Environment
+from SynDataToolbox_DataHandler.syndatatoolbox_api.environment import Environment
 
 class AckermannCar:
     def __init__(self, mass=3.0, drag_coefficient=0.01, friction_coefficient=0.015, lf=1.5, lb=1.5, lw=1.0, dt=0.05, max_acc=10.0, max_vel=15.0, max_steering=np.pi/4):
@@ -119,11 +119,12 @@ class AckermannUnrealEnv(gym.Env):
         )
         
         self.goal = (100.0, 100.0)
+        self.inside = False
         self.abs_goal = np.array([100.0, 100.0], dtype=np.float32)
         self.goal_radius = 2.0
         self.action_space = spaces.Box(low=np.float32(-1.0), high=np.float32(1.0), shape=(2,), dtype=np.float32)
         
-        self.max_steps = 500
+        self.max_steps = 200
         self.current_step = 0
 
         self._setup = setup or {
@@ -167,8 +168,13 @@ class AckermannUnrealEnv(gym.Env):
                     dtype=np.float32,
                 ),
                 "critic_state": spaces.Box(
-                    low=np.array([-np.inf, -np.inf, -np.inf, -np.inf], dtype=np.float32),
-                    high=np.array([np.inf, np.inf, np.inf, np.inf], dtype=np.float32),
+                    low=np.array([-np.inf] * 4, dtype=np.float32),
+                    high=np.array([np.inf] * 4, dtype=np.float32),
+                    dtype=np.float32,
+                ),
+                "obstacles": spaces.Box(
+                    low=np.array([-np.inf] * 40, dtype=np.float32), # Fino a 20 ostacoli (dist_norm, ang_norm)
+                    high=np.array([np.inf] * 40, dtype=np.float32),
                     dtype=np.float32,
                 ),
             }
@@ -192,6 +198,7 @@ class AckermannUnrealEnv(gym.Env):
         self.car.reset(position=[0.0, 0.0], orientation=0.0, vel=0.0)
 
         distance = np.random.uniform(50.0, 65.0)
+        self.inside = False
         angle = np.random.uniform(0.0, 2.0 * np.pi)
         rx = distance * np.cos(angle)
         ry = distance * np.sin(angle)
@@ -232,33 +239,37 @@ class AckermannUnrealEnv(gym.Env):
         self.goal = (new_goal_x, new_goal_y)
 
         new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
-        distance_factor = (old_distance_to_goal - new_distance_to_goal) * 0.2
+        distance_factor = (old_distance_to_goal - new_distance_to_goal)
 
         angle_to_goal = atan2(new_goal_y, new_goal_x)
         goal_orientation_factor = np.cos(angle_to_goal)
         
         goal_lin = -0.3 * (new_distance_to_goal / 10.0) /10
+        goal_pos_lin = 0.5 * ((65 - new_distance_to_goal) / 65)
         goal_exp = 0.5 * np.exp(-3.0 * (new_distance_to_goal / 10.0)) /10
         orient_r = 0.5 * goal_orientation_factor * ((self.max_steps - self.current_step) / self.max_steps)
-        pot_r = 7.0 * distance_factor
+        pot_r = 0.5 * distance_factor
         steering_p = -0.5 * (action[1]**2)
 
         terminated = False
         if new_distance_to_goal < self.goal_radius:
-            win_bonus = 50.0 + 100.0 * (1.0 - abs(car_v) / self.car.max_vel)
-            reward = win_bonus
-            terminated = True
+            win_bonus = 1.0 * (1.0 - abs(car_v) / self.car.max_vel)
+            reward = goal_pos_lin + 0.3 + win_bonus
+            self.inside = True
+            # terminated = True
         else:
-            reward = goal_lin + goal_exp + orient_r + pot_r + steering_p
+            reward = goal_pos_lin + orient_r + pot_r
+            if self.inside:
+                reward -= 3.0
 
-        # print(f"Reward: {reward:.2f} | Goal Lin: {goal_lin:.2f} | Goal Exp: {goal_exp:.2f} | Orient R: {orient_r:.2f} | Pot R: {pot_r:.2f} | Steering P: {steering_p:.2f} | Action: [{action[0]:.2f}, {action[1]:.2f}]")
+        # print(f"Reward: {reward:.2f} | Goal Lin: {goal_lin:.2f} | Goal Pos Lin: {goal_pos_lin:.2f} | Goal Exp: {goal_exp:.2f} | Orient R: {orient_r:.2f} | Pot R: {pot_r:.2f} | Steering P: {steering_p:.2f} | Action: [{action[0]:.2f}, {action[1]:.2f}]")
 
         truncated = self.current_step >= self.max_steps
 
         obs, ue_hit = self._sync_unreal()
 
         if ue_hit:
-            reward -= 200.0
+            reward -= 100.0 + 400.0 * (abs(car_v) / self.car.max_vel)
             terminated = True
 
         self._last_observation = obs
@@ -325,9 +336,25 @@ class AckermannUnrealEnv(gym.Env):
         dist = np.hypot(self.goal[0], self.goal[1])
         angle = np.arctan2(self.goal[1], self.goal[0])
         polar_goal = np.array([dist / 20.0, angle / np.pi], dtype=np.float32)
-        critic_state = np.array([self.car.velocity, getattr(self.car, 'yaw_rate', 0.0), getattr(self.car, 'steering_angle', 0.0), self.car.acceleration], dtype=np.float32)
+        critic_state = np.array([self.car.velocity / self.car.max_vel,
+                                getattr(self.car, 'yaw_rate', 0.0) / (np.pi/2),
+                                getattr(self.car, 'steering_angle', 0.0) / self.car.max_steering,
+                                self.car.acceleration / self.car.max_acc],
+                                dtype=np.float32)
 
-        return {"rgb": rgb, "depth": depth, "goal": normalized_goal, "goal_polar": polar_goal, "critic_state": critic_state}, hit
+        obstacle_data_str = self._ue_env.get_obstacles()
+        obstacles_array = np.zeros(40, dtype=np.float32) # Fino a 20 ostacoli
+        if obstacle_data_str != "NONE" and obstacle_data_str != "ERROR:NoManager" and obstacle_data_str != "ERROR:InvalidActor":
+            obs_pairs = obstacle_data_str.split(";")
+            for i, obs_str in enumerate(obs_pairs[:20]):
+                parts = obs_str.split(",")
+                if len(parts) == 2:
+                    dist = float(parts[0]) / (30 * self.unreal_config.ue_to_meter) # Normalizza distanza
+                    angle = float(parts[1]) / 180.0 # Normalizza angolo
+                    obstacles_array[i*2] = dist
+                    obstacles_array[i*2+1] = angle
+
+        return {"rgb": rgb, "depth": depth, "goal": normalized_goal, "goal_polar": polar_goal, "critic_state": critic_state, "obstacles": obstacles_array}, hit
     def _sim_pose_to_ue_action(self, position_m: Sequence[float], yaw_rad: float) -> list:
         origin_x, origin_y, origin_z = self.unreal_config.ue_origin_cm
         x_cm = origin_x + float(position_m[0]) * self.unreal_config.ue_to_meter
