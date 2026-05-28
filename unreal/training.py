@@ -23,7 +23,7 @@ from torchrl.data.replay_buffers.samplers import SliceSampler
 from torchrl.record.loggers.tensorboard import TensorboardLogger
 
 from ackermann_unreal_env import AckermannUnrealEnv
-from config import ACTION_DIM, BATCH_SIZE, BUFFER_SIZE, BURN_IN_LEN, COLLISION_DISTANCE, EVAL_INTERVAL, EPS, FRAMES_PER_BATCH, GAMMA, GOAL_DISTANCE, GRU_LAYERS, HIDDEN_DIM, INIT_RANDOM_FRAMES, LR_ACTOR, LR_ALPHA, LR_CRITIC, OBS_DIM, SEQ_LEN, TARGET_ENTROPY, TOTAL_FRAMES, UPDATES_PER_BATCH
+from config import ACTION_DIM, BATCH_SIZE, BUFFER_SIZE, BURN_IN_LEN, EVAL_INTERVAL, EPS, FRAMES_PER_BATCH, GAMMA, GRU_LAYERS, HIDDEN_DIM, INIT_RANDOM_FRAMES, LR_ACTOR, LR_ALPHA, LR_CRITIC, OBS_DIM, SEQ_LEN, TARGET_ENTROPY, TOTAL_FRAMES, UPDATES_PER_BATCH
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 if torch.cuda.is_available():
@@ -32,18 +32,30 @@ if torch.cuda.is_available():
 class MultiModalActorExtractor(nn.Module):
     def __init__(self, obs_dim=OBS_DIM, hidden_dim=HIDDEN_DIM):
         super().__init__()
-        self.cnn = nn.Sequential(
-            # Input: 4x128x128 (RGB+Depth)
-            nn.Conv2d(4, 32, kernel_size=8, stride=4, padding=2), 
-            nn.ReLU(),# Output: 32x32x32
-            nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=1), 
-            nn.ReLU(),# Output: 64x16x16
-            nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1), 
-            nn.ReLU(),# Output: 128x8x8
-            nn.Conv2d(128, 256, kernel_size=3, stride=2, padding=1), 
-            nn.ReLU(),# Output: 256x4x4
-            nn.Flatten(),
-            nn.Linear(256 * 4 * 4, 256),
+        
+        # RGB Stream (3 channels in)
+        self.rgb_cnn = nn.Sequential(
+            nn.Conv2d(3, 32, kernel_size=4, stride=2, padding=1), nn.ReLU(),      # Output: 64x64
+            nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1), nn.ReLU(),     # Output: 32x32
+            nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1), nn.ReLU(),    # Output: 16x16
+            nn.Conv2d(128, 256, kernel_size=3, stride=2, padding=1), nn.ReLU(),   # Output: 8x8
+            nn.Conv2d(256, 256, kernel_size=3, stride=2, padding=1), nn.ReLU(),   # Output: 4x4
+            nn.Flatten() # 256 * 4 * 4 = 4096
+        )
+        
+        # Depth Stream (1 channel in)
+        self.depth_cnn = nn.Sequential(
+            nn.Conv2d(1, 32, kernel_size=4, stride=2, padding=1), nn.ReLU(),      # Output: 64x64
+            nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1), nn.ReLU(),     # Output: 32x32
+            nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1), nn.ReLU(),    # Output: 16x16
+            nn.Conv2d(128, 256, kernel_size=3, stride=2, padding=1), nn.ReLU(),   # Output: 8x8
+            nn.Conv2d(256, 256, kernel_size=3, stride=2, padding=1), nn.ReLU(),   # Output: 4x4
+            nn.Flatten() # 256 * 4 * 4 = 4096
+        )
+        
+        # Fusion layer (4096 + 4096 = 8192)
+        self.visual_fc = nn.Sequential(
+            nn.Linear(8192, 256),
             nn.LayerNorm(256),
             nn.ReLU()
         )
@@ -57,24 +69,34 @@ class MultiModalActorExtractor(nn.Module):
 
         self.fc = nn.Sequential(
             nn.Linear(256 + 64, hidden_dim),
-            nn.LayerNorm(hidden_dim)
+            nn.LayerNorm(hidden_dim),
+            nn.Tanh()
         )
 
     def forward(self, rgb, depth, goal):
-        img = torch.cat([rgb, depth], dim=-3)
-        batch_shape = img.shape[:-3]
-        img = img.view(-1, *img.shape[-3:])
+        batch_shape = rgb.shape[:-3]
         
-        cnn_features = self.cnn(img)
-        cnn_features = cnn_features.view(*batch_shape, -1)
+        rgb_flat = rgb.reshape(-1, *rgb.shape[-3:])
+        depth_flat = depth.reshape(-1, *depth.shape[-3:])
+        
+        rgb_features = self.rgb_cnn(rgb_flat)
+        depth_features = self.depth_cnn(depth_flat)
+        
+        fused_vision = torch.cat([rgb_features, depth_features], dim=-1)
+        visual_out = self.visual_fc(fused_vision)
+        
+        visual_out = visual_out.reshape(*batch_shape, -1)
+        
         expanded_goal = self.goal_expander(goal)
-        combined = torch.cat([cnn_features, expanded_goal], dim=-1)
+        combined = torch.cat([visual_out, expanded_goal], dim=-1)
+        
         return self.fc(combined)
-
+    
 class ActorHead(nn.Module):
     def __init__(self, hidden_dim=HIDDEN_DIM, action_dim=ACTION_DIM):
         super().__init__()
         self.net = nn.Sequential(
+            nn.LayerNorm(hidden_dim),
             nn.Linear(hidden_dim, 256),
             nn.ReLU(),
             nn.Linear(256, 2 * action_dim),
@@ -87,15 +109,16 @@ class CriticFeatureExtractor(nn.Module):
     def __init__(self, obs_dim=OBS_DIM, hidden_dim=HIDDEN_DIM):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(obs_dim + 4, 256),
+            nn.Linear(obs_dim + 4 + 40, 256), # +4 critic_state, +40 obstacles
             nn.ReLU(),
             nn.Linear(256, 256),
             nn.ReLU(),
             nn.Linear(256, hidden_dim),
-            nn.LayerNorm(hidden_dim)
+            nn.LayerNorm(hidden_dim),
+            nn.Tanh()
         )
-    def forward(self, goal_polar, critic_state):
-        obs = torch.cat([goal_polar, critic_state], dim=-1)
+    def forward(self, goal_polar, critic_state, obstacles):
+        obs = torch.cat([goal_polar, critic_state, obstacles], dim=-1)
         return self.net(obs)
 
 class CriticHead(nn.Module):
@@ -103,6 +126,7 @@ class CriticHead(nn.Module):
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(hidden_dim + action_dim, 256),
+            nn.LayerNorm(256),
             nn.ReLU(),
             nn.Linear(256, 1)
         )
@@ -147,7 +171,7 @@ critic_gru = GRUModule(
 critic_module = TensorDictSequential(
     TensorDictModule(
         CriticFeatureExtractor(OBS_DIM, HIDDEN_DIM), 
-        in_keys=["goal_polar", "critic_state"], out_keys=["critic_features"]
+        in_keys=["goal_polar", "critic_state", "obstacles"], out_keys=["critic_features"]
     ),
     critic_gru,
     TensorDictModule(
@@ -175,7 +199,8 @@ class PermuteImageWrapper(gym.ObservationWrapper):
             ),
             "goal": obs_space["goal"],
             "goal_polar": obs_space["goal_polar"],
-            "critic_state": obs_space["critic_state"]
+            "critic_state": obs_space["critic_state"],
+            "obstacles": obs_space["obstacles"]
         })
 
     def observation(self, obs):
@@ -252,8 +277,8 @@ loss = SACLoss(
 loss.make_value_estimator(gamma=GAMMA)
 target_updater = SoftUpdate(loss, eps=EPS)
 
-optimizer_actor = torch.optim.Adam(loss.actor_network_params.flatten_keys().values(), lr=LR_ACTOR)
-optimizer_critic = torch.optim.Adam(loss.qvalue_network_params.flatten_keys().values(), lr=LR_CRITIC)
+optimizer_actor = torch.optim.Adam(loss.actor_network_params.flatten_keys().values(), lr=LR_ACTOR, weight_decay=1e-4)
+optimizer_critic = torch.optim.Adam(loss.qvalue_network_params.flatten_keys().values(), lr=LR_CRITIC, weight_decay=1e-4)
 optimizer_alpha = torch.optim.Adam([loss.log_alpha], lr=LR_ALPHA)
 
 total_batches = TOTAL_FRAMES // FRAMES_PER_BATCH
@@ -318,6 +343,9 @@ for i, batch in enumerate(collector):
             total_loss = loss_dict["loss_qvalue"] + loss_dict["loss_actor"] + loss_dict["loss_alpha"]
             total_loss.backward()
             
+            # actor_grad_norm = torch.nn.utils.clip_grad_norm_(loss.actor_network_params.flatten_keys().values(), max_norm=float('inf'))
+            # critic_grad_norm = torch.nn.utils.clip_grad_norm_(loss.qvalue_network_params.flatten_keys().values(), max_norm=float('inf'))
+
             torch.nn.utils.clip_grad_norm_(loss.parameters(), max_norm=1.0)
 
             optimizer_actor.step()
@@ -327,6 +355,15 @@ for i, batch in enumerate(collector):
             target_updater.step()
 
             if update_idx == UPDATES_PER_BATCH - 1:
+                # logger.log_scalar("debug/actor_grad_norm", actor_grad_norm.item(), step=total_frames)
+                # logger.log_scalar("debug/critic_grad_norm", critic_grad_norm.item(), step=total_frames)
+
+                # with torch.no_grad():
+                #     # Pass dummy actions through the critic to see what Q-values it is predicting
+                #     test_q_out = critic_module(sampled_batch[0:1].clone())
+                #     q_vals = test_q_out.get("state_action_value")
+                #     logger.log_scalar("debug/q_value_mean", q_vals.mean().item(), step=total_frames)
+
                 logger.log_scalar("loss/actor", loss_dict["loss_actor"].item(), step=total_frames)
                 logger.log_scalar("loss/critic", loss_dict["loss_qvalue"].item(), step=total_frames)
                 logger.log_scalar("loss/alpha", loss_dict["loss_alpha"].item(), step=total_frames)
@@ -425,8 +462,8 @@ for i, batch in enumerate(collector):
     #         #     f"\nStep: {total_frames} | Eval Reward: {eval_reward:.2f} | Avg Length: {episode_length:.1f}"
     #         #     f" | Success: {successes}/10 | Crash: {crashes}/10 | Timeout: {timeouts}/10"
     #         # )
-    if total_frames % 100_000 == 0:
-        torch.save(actor.state_dict(), f"ackerman_noise_{total_frames}.pth")            
+    if total_frames % 20_000 == 0:
+        torch.save(actor.state_dict(), f"unreal_{total_frames}.pth")            
     
     pbar.update(current_frames)
 
