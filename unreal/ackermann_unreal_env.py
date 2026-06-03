@@ -66,11 +66,13 @@ class AckermannCar:
 class UnrealRenderConfig:
     address: str = "localhost"
     port: int = 9734
-    action_manager_name: str = "CoordinateActionManager(Robot)"
+    
+    base_action_manager_name: str = "CoordinateActionManager(Robot{})"
+    base_goal_action_manager_name: str = "CoordinateActionManager(Goal{})"
     action_type: str = "MOVETO"
-    sensor_list: Tuple[str, ...] = (
-                "RGBCamera(CameraSDT)",
-        "DepthCamera(DepthCameraSDT)",
+    base_sensor_list: Tuple[str, ...] = (
+        "RGBCamera(CameraSDT{})",
+        "DepthCamera(DepthCameraSDT{})",
     )
     ue_origin_cm: Tuple[float, float, float] = (0.0, 0.0, 60.0)
     ue_to_meter: float = 100.0
@@ -83,6 +85,7 @@ class AckermannUnrealEnv(gym.Env):
 
     def __init__(
         self,
+        num_agents: int = 1,
         dt: float = 0.1,
         render_mode: Optional[str] = None,
         noise_goal_std: float = 0.2,
@@ -99,13 +102,14 @@ class AckermannUnrealEnv(gym.Env):
         setup: Optional[dict] = None,
     ):
         super().__init__()
+        self.num_agents = num_agents
         self.render_mode = render_mode
         self.unreal_config = unreal_config or UnrealRenderConfig()
         
         self.dt = dt
         self.noise_goal_std = noise_goal_std
         
-        self.car = AckermannCar(
+        self.cars = [AckermannCar(
             mass=mass, 
             drag_coefficient=drag_coefficient, 
             friction_coefficient=friction_coefficient, 
@@ -116,16 +120,16 @@ class AckermannUnrealEnv(gym.Env):
             max_acc=max_acc, 
             max_vel=max_vel, 
             max_steering=max_steering
-        )
+        ) for _ in range(self.num_agents)]
         
-        self.goal = (100.0, 100.0)
-        self.inside = False
-        self.abs_goal = np.array([100.0, 100.0], dtype=np.float32)
+        self.goals = [(100.0, 100.0)] * self.num_agents
+        self.insides = [False] * self.num_agents
+        self.abs_goals = np.array([[100.0, 100.0]] * self.num_agents, dtype=np.float32)
         self.goal_radius = 2.0
-        self.action_space = spaces.Box(low=np.float32(-1.0), high=np.float32(1.0), shape=(2,), dtype=np.float32)
+        self.action_space = spaces.Box(low=np.float32(-1.0), high=np.float32(1.0), shape=(self.num_agents, 2), dtype=np.float32)
         
         self.max_steps = 200
-        self.current_step = 0
+        self.current_steps = np.zeros(self.num_agents, dtype=int)
 
         self._setup = setup or {
             "show": "None",
@@ -150,69 +154,82 @@ class AckermannUnrealEnv(gym.Env):
 
         self.observation_space = spaces.Dict(
             {
-                "rgb": spaces.Box(low=0.0, high=1.0, shape=(128, 128, 3), dtype=np.float32),
+                "rgb": spaces.Box(low=0.0, high=1.0, shape=(self.num_agents, 128, 128, 3), dtype=np.float32),
                 "depth": spaces.Box(
                     low=0.0,
                     high=1.0 if self.unreal_config.normalize_depth else self.unreal_config.max_depth * self.unreal_config.ue_to_meter,
-                    shape=(128, 128, 1),
+                    shape=(self.num_agents, 128, 128, 1),
                     dtype=np.float32,
                 ),
                 "goal": spaces.Box(
-                    low=np.array([-np.inf, -np.inf], dtype=np.float32),
-                    high=np.array([np.inf, np.inf], dtype=np.float32),
+                    low=np.array([[-np.inf, -np.inf]] * self.num_agents, dtype=np.float32),
+                    high=np.array([[np.inf, np.inf]] * self.num_agents, dtype=np.float32),
                     dtype=np.float32,
                 ),
                 "goal_polar": spaces.Box(
-                    low=np.array([-np.inf, -np.inf], dtype=np.float32),
-                    high=np.array([np.inf, np.inf], dtype=np.float32),
+                    low=np.array([[-np.inf, -np.inf]] * self.num_agents, dtype=np.float32),
+                    high=np.array([[np.inf, np.inf]] * self.num_agents, dtype=np.float32),
                     dtype=np.float32,
                 ),
                 "critic_state": spaces.Box(
-                    low=np.array([-np.inf] * 4, dtype=np.float32),
-                    high=np.array([np.inf] * 4, dtype=np.float32),
+                    low=np.array([[-np.inf] * 4] * self.num_agents, dtype=np.float32),
+                    high=np.array([[np.inf] * 4] * self.num_agents, dtype=np.float32),
                     dtype=np.float32,
                 ),
                 "obstacles": spaces.Box(
-                    low=np.array([-np.inf] * 40, dtype=np.float32), # Fino a 20 ostacoli (dist_norm, ang_norm)
-                    high=np.array([np.inf] * 40, dtype=np.float32),
+                    low=np.array([[-np.inf] * 20 * self.num_agents] * self.num_agents, dtype=np.float32),
+                    high=np.array([[np.inf] * 20 * self.num_agents] * self.num_agents, dtype=np.float32),
                     dtype=np.float32,
                 ),
             }
         )
 
     @property
-    def action_manager_name(self) -> str:
-        return self.unreal_config.action_manager_name
-
-    @property
     def action_type(self) -> str:
         return self.unreal_config.action_type
 
-    @property
-    def sensor_list(self) -> Tuple[str, ...]:
-        return self.unreal_config.sensor_list
+    def get_action_manager_name(self, agent_id: int) -> str:
+        return self.unreal_config.base_action_manager_name.format(agent_id)
 
-    def reset(self, seed: Optional[int] = None, options: Optional[dict] = None):
-        super().reset(seed=seed)
-        self.current_step = 0
-        self.car.reset(position=[0.0, 0.0], orientation=0.0, vel=0.0)
+    def get_goal_action_manager_name(self, agent_id: int) -> str:
+        return self.unreal_config.base_goal_action_manager_name.format(agent_id)
 
+    def get_sensor_list(self) -> Tuple[str, ...]:
+        sensors = []
+        for i in range(self.num_agents):
+            for sensor in self.unreal_config.base_sensor_list:
+                sensors.append(sensor.format(i))
+        return tuple(sensors)
+
+    def _reset_agent(self, i):
+        self.current_steps[i] = 0
+        self.cars[i].reset(position=[0.0, 0.0], orientation=0.0, vel=0.0)
+        
         distance = np.random.uniform(50.0, 65.0)
-        self.inside = False
+        self.insides[i] = False
         angle = np.random.uniform(0.0, 2.0 * np.pi)
+        
+        # Ensure minimum distance between new goal and other goals to avoid overlapping? Not necessary since agents don't interact.
         rx = distance * np.cos(angle)
         ry = distance * np.sin(angle)
 
-        goal_norm = np.hypot(rx, ry)
-        self.abs_goal = np.array([rx, ry], dtype=np.float32)
-        self.goal = (rx, ry)
+        self.abs_goals[i] = np.array([rx, ry], dtype=np.float32)
+        self.goals[i] = (rx, ry)
+
+    def reset(self, seed: Optional[int] = None, options: Optional[dict] = None):
+        super().reset(seed=seed)
+        
+        for i in range(self.num_agents):
+            self._reset_agent(i)
 
         obs, ue_hit = self._sync_unreal()
         self._last_observation = obs
-        info = self._build_info(terminated=False, truncated=False)
+        info = self._build_info(terminated=np.zeros(self.num_agents, dtype=bool), truncated=np.zeros(self.num_agents, dtype=bool))
         info["ue_hit"] = ue_hit
 
-        self._ue_env.reset("ObstacleResetManager(ObstacleResetManagerSDT)")
+        # Reset all agents
+        agents_to_reset = list(range(self.num_agents))
+        self._ue_env.reset("ObstacleResetManager(ObstacleResetManagerSDT)", reset_settings=[f"({','.join(map(str, agents_to_reset))})"])
         
         
         return obs, info
@@ -222,67 +239,73 @@ class AckermannUnrealEnv(gym.Env):
         action = np.asarray(action, dtype=np.float32)
         action = np.clip(action, self.action_space.low, self.action_space.high)
         
-        self.current_step += 1
-        old_distance_to_goal = np.hypot(self.goal[0], self.goal[1])
-
-        desired_velocity = action[0] * self.car.max_vel
-        steering_angle = action[1] * self.car.max_steering
+        self.current_steps += 1
         
-        pose, yaw = self.car.move(desired_velocity, steering_angle)
-        car_x, car_y = pose
-        car_v = self.car.velocity
+        rewards = np.zeros(self.num_agents, dtype=np.float32)
+        terminated = np.zeros(self.num_agents, dtype=bool)
         
-        dx_goal = self.abs_goal[0] - car_x
-        dy_goal = self.abs_goal[1] - car_y
-        new_goal_x =  np.cos(yaw) * dx_goal + np.sin(yaw) * dy_goal
-        new_goal_y = -np.sin(yaw) * dx_goal + np.cos(yaw) * dy_goal
-        self.goal = (new_goal_x, new_goal_y)
+        for i in range(self.num_agents):
+            old_distance_to_goal = np.hypot(self.goals[i][0], self.goals[i][1])
 
-        new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
-        distance_factor = (old_distance_to_goal - new_distance_to_goal)
+            desired_velocity = action[i][0] * self.cars[i].max_vel
+            steering_angle = action[i][1] * self.cars[i].max_steering
+            
+            pose, yaw = self.cars[i].move(desired_velocity, steering_angle)
+            car_x, car_y = pose
+            car_v = self.cars[i].velocity
+            
+            dx_goal = self.abs_goals[i][0] - car_x
+            dy_goal = self.abs_goals[i][1] - car_y
+            new_goal_x =  np.cos(yaw) * dx_goal + np.sin(yaw) * dy_goal
+            new_goal_y = -np.sin(yaw) * dx_goal + np.cos(yaw) * dy_goal
+            self.goals[i] = (new_goal_x, new_goal_y)
 
-        angle_to_goal = atan2(new_goal_y, new_goal_x)
-        goal_orientation_factor = np.cos(angle_to_goal)
-        
-        goal_lin = -0.3 * (new_distance_to_goal / 10.0) /10
-        goal_pos_lin = 0.5 * ((65 - new_distance_to_goal) / 65)
-        goal_exp = 0.5 * np.exp(-3.0 * (new_distance_to_goal / 10.0)) /10
-        orient_r = 0.5 * goal_orientation_factor * ((self.max_steps - self.current_step) / self.max_steps)
-        pot_r = 0.5 * distance_factor
-        steering_p = -0.5 * (action[1]**2)
+            new_distance_to_goal = np.hypot(new_goal_x, new_goal_y)
+            distance_factor = (old_distance_to_goal - new_distance_to_goal)
 
-        terminated = False
-        if new_distance_to_goal < self.goal_radius:
-            win_bonus = 1.0 * (1.0 - abs(car_v) / self.car.max_vel)
-            reward = goal_pos_lin + 0.3 + win_bonus
-            self.inside = True
-            # terminated = True
-        else:
-            reward = goal_pos_lin + orient_r + pot_r
-            if self.inside:
-                reward -= 3.0
+            angle_to_goal = atan2(new_goal_y, new_goal_x)
+            goal_orientation_factor = np.cos(angle_to_goal)
+            
+            goal_lin = -0.3 * (new_distance_to_goal / 10.0) /10
+            goal_pos_lin = 0.5 * ((65 - new_distance_to_goal) / 65)
+            goal_exp = 0.5 * np.exp(-3.0 * (new_distance_to_goal / 10.0)) /10
+            orient_r = 0.5 * goal_orientation_factor * ((self.max_steps - self.current_steps[i]) / self.max_steps)
+            pot_r = 0.5 * distance_factor
+            steering_p = -0.5 * (action[i][1]**2)
 
-        # print(f"Reward: {reward:.2f} | Goal Lin: {goal_lin:.2f} | Goal Pos Lin: {goal_pos_lin:.2f} | Goal Exp: {goal_exp:.2f} | Orient R: {orient_r:.2f} | Pot R: {pot_r:.2f} | Steering P: {steering_p:.2f} | Action: [{action[0]:.2f}, {action[1]:.2f}]")
+            if new_distance_to_goal < self.goal_radius:
+                win_bonus = 1.0 * (1.0 - abs(car_v) / self.cars[i].max_vel)
+                reward = goal_pos_lin + 0.3 + win_bonus
+                self.insides[i] = True
+            else:
+                reward = goal_pos_lin + orient_r + pot_r
+                if self.insides[i]:
+                    reward -= 3.0
+                    
+            rewards[i] = reward
 
-        truncated = self.current_step >= self.max_steps
+        truncated = self.current_steps >= self.max_steps
 
         obs, ue_hit = self._sync_unreal()
 
-        if ue_hit:
-            reward -= 100.0 + 400.0 * (abs(car_v) / self.car.max_vel)
-            terminated = True
+        agents_to_reset = []
+        for i in range(self.num_agents):
+            if ue_hit[i]:
+                rewards[i] -= 100.0 + 400.0 * (abs(self.cars[i].velocity) / self.cars[i].max_vel)
+                terminated[i] = True
+                
+            if terminated[i] or truncated[i]:
+                agents_to_reset.append(i)
+                self._reset_agent(i)
+
+        if agents_to_reset:
+            self._ue_env.reset("ObstacleResetManager(ObstacleResetManagerSDT)", reset_settings=[f"({','.join(map(str, agents_to_reset))})"])
 
         self._last_observation = obs
         info = self._build_info(terminated=terminated, truncated=truncated)
         info["ue_hit"] = ue_hit
-        
-        # if self.current_step % 20 == 0 or terminated:
-        # if terminated:
-        #     print(f"[ENV DEBUG - STEP {self.current_step}] Pos: ({car_x:.2f},{car_y:.2f}) | Yaw: {yaw:.2f} | Vel: {car_v:.2f}")
-        #     print(f"                       Dist to Goal: {new_distance_to_goal:.2f} | Action: [{action[0]:.2f}, {action[1]:.2f}] | Desired Vel: {desired_velocity:.2f} | Reward: {reward:.2f} | Terminated: {terminated}")
 
-
-        return obs, reward, terminated, truncated, info
+        return obs, rewards, terminated, truncated, info
 
     def render(self):
         return self._last_observation
@@ -300,64 +323,79 @@ class AckermannUnrealEnv(gym.Env):
                 self._ue_env = None
 
     def _sync_unreal(self) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
-        car_position = np.asarray(self.car.position, dtype=np.float32)
-        car_orientation = float(self.car.orientation)
-        ue_action_car = self._sim_pose_to_ue_action(car_position, car_orientation)
+        action_dict_robots = {}
+        action_dict_goals = {}
         
-        # Absolute goal mapped to UE
-        ue_action_goal = self._sim_pose_to_ue_action(self.abs_goal, 0.0)
+        for i in range(self.num_agents):
+            car_position = np.asarray(self.cars[i].position, dtype=np.float32)
+            car_orientation = float(self.cars[i].orientation)
+            ue_action_car = self._sim_pose_to_ue_action(i, car_position, car_orientation)
+            
+            ue_action_goal = self._sim_pose_to_ue_action(i, self.abs_goals[i], 0.0)
+            
+            action_dict_robots[self.get_action_manager_name(i)] = {self.action_type: ue_action_car}
+            action_dict_goals[self.get_goal_action_manager_name(i)] = {self.action_type: ue_action_goal}
 
-        self._ue_env.perform_action(
-            "CoordinateActionManager(Goal)", 
-            {self.action_type: ue_action_goal}
+        self._ue_env.env_step(
+            action_dict_goals, 
+            list(self.get_sensor_list())
+        ) # Send goals first, ignoring sensors/hits here to avoid missing logic in SynDataToolbox
+
+        hit_bytes, observations = self._ue_env.env_step(
+            action_dict_robots,
+            list(self.get_sensor_list()),
         )
-
-        hit, observations = self._ue_env.env_step(
-            {
-                self.action_manager_name: {self.action_type: ue_action_car}
-            },
-            list(self.sensor_list),
-        )
         
-        rgb = np.asarray(observations[0], dtype=np.float32)
-        depth = np.asarray(observations[1], dtype=np.float32)
-
-        # Clean NaN/Inf values that Unreal Engine's Scene Capture sometimes returns for far distance skies
-        depth = np.nan_to_num(depth, nan=self.unreal_config.max_depth * self.unreal_config.ue_to_meter, posinf=self.unreal_config.max_depth * self.unreal_config.ue_to_meter)
+        rgbs = np.zeros((self.num_agents, 128, 128, 3), dtype=np.float32)
+        depths = np.zeros((self.num_agents, 128, 128, 1), dtype=np.float32)
         
-        if self.unreal_config.normalize_depth:
-            max_depth_cm = self.unreal_config.max_depth * self.unreal_config.ue_to_meter
-            # Prevent Division by zero
-            if max_depth_cm > 0:
-                depth = np.clip(depth, 0.0, max_depth_cm) / max_depth_cm
+        for i in range(self.num_agents):
+            rgbs[i] = np.asarray(observations[i*2], dtype=np.float32)
+            depth_i = np.asarray(observations[i*2+1], dtype=np.float32)
+            depth_i = np.nan_to_num(depth_i, nan=self.unreal_config.max_depth * self.unreal_config.ue_to_meter, posinf=self.unreal_config.max_depth * self.unreal_config.ue_to_meter)
+            
+            if self.unreal_config.normalize_depth:
+                max_depth_cm = self.unreal_config.max_depth * self.unreal_config.ue_to_meter
+                if max_depth_cm > 0:
+                    depth_i = np.clip(depth_i, 0.0, max_depth_cm) / max_depth_cm
+            depths[i] = depth_i
 
-        normalized_goal = np.asarray(self.goal, dtype=np.float32) / 20.0
+        normalized_goals = np.asarray(self.goals, dtype=np.float32) / 20.0
 
-        dist = np.hypot(self.goal[0], self.goal[1])
-        angle = np.arctan2(self.goal[1], self.goal[0])
-        polar_goal = np.array([dist / 20.0, angle / np.pi], dtype=np.float32)
-        critic_state = np.array([self.car.velocity / self.car.max_vel,
-                                getattr(self.car, 'yaw_rate', 0.0) / (np.pi/2),
-                                getattr(self.car, 'steering_angle', 0.0) / self.car.max_steering,
-                                self.car.acceleration / self.car.max_acc],
-                                dtype=np.float32)
+        dists = np.hypot(normalized_goals[:, 0], normalized_goals[:, 1]) * 20.0
+        angles = np.arctan2(normalized_goals[:, 1], normalized_goals[:, 0])
+        polar_goals = np.stack([dists / 20.0, angles / np.pi], axis=-1).astype(np.float32)
+        
+        critic_states = np.zeros((self.num_agents, 4), dtype=np.float32)
+        for i in range(self.num_agents):
+            critic_states[i] = np.array([self.cars[i].velocity / self.cars[i].max_vel,
+                                    getattr(self.cars[i], 'yaw_rate', 0.0) / (np.pi/2),
+                                    getattr(self.cars[i], 'steering_angle', 0.0) / self.cars[i].max_steering,
+                                    self.cars[i].acceleration / self.cars[i].max_acc],
+                                    dtype=np.float32)
 
-        obstacle_data_str = self._ue_env.get_obstacles()
-        obstacles_array = np.zeros(40, dtype=np.float32) # Fino a 20 ostacoli
-        if obstacle_data_str != "NONE" and obstacle_data_str != "ERROR:NoManager" and obstacle_data_str != "ERROR:InvalidActor":
-            obs_pairs = obstacle_data_str.split(";")
-            for i, obs_str in enumerate(obs_pairs[:20]):
-                parts = obs_str.split(",")
-                if len(parts) == 2:
-                    dist = float(parts[0]) / (30 * self.unreal_config.ue_to_meter) # Normalizza distanza
-                    angle = float(parts[1]) / 180.0 # Normalizza angolo
-                    obstacles_array[i*2] = dist
-                    obstacles_array[i*2+1] = angle
-
-        return {"rgb": rgb, "depth": depth, "goal": normalized_goal, "goal_polar": polar_goal, "critic_state": critic_state, "obstacles": obstacles_array}, hit
-    def _sim_pose_to_ue_action(self, position_m: Sequence[float], yaw_rad: float) -> list:
+        # obstacles handling for multiple agents
+        obstacles_array = np.zeros((self.num_agents, 20 * self.num_agents), dtype=np.float32)
+        for i in range(self.num_agents):
+            obstacle_data_str = self._ue_env.get_obstacles(agent_id=i)
+            if obstacle_data_str != "NONE" and obstacle_data_str != "ERROR:NoManager" and obstacle_data_str != "ERROR:InvalidActor":
+                obs_pairs = obstacle_data_str.split(";")
+                for j, obs_str in enumerate(obs_pairs[:20]):
+                    parts = obs_str.split(",")
+                    if len(parts) == 2:
+                        dist = float(parts[0]) / (30 * self.unreal_config.ue_to_meter) # Normalizza distanza
+                        angle = float(parts[1]) / 180.0 # Normalizza angolo
+                        obstacles_array[i, j*2] = dist
+                        obstacles_array[i, j*2+1] = angle
+        
+        return {"rgb": rgbs, "depth": depths, "goal": normalized_goals, "goal_polar": polar_goals, "critic_state": critic_states, "obstacles": obstacles_array}, hit_bytes
+    def _sim_pose_to_ue_action(self, agent_idx: int, position_m: Sequence[float], yaw_rad: float) -> list:
         origin_x, origin_y, origin_z = self.unreal_config.ue_origin_cm
-        x_cm = origin_x + float(position_m[0]) * self.unreal_config.ue_to_meter
+        
+        # Stagger each agent by 10,000 cm (100 meters, well outside normal 50m ranges) on the X-axis
+        agent_offset_x = origin_x + (agent_idx * 100000.0)
+
+        x_cm = agent_offset_x + float(position_m[0]) * self.unreal_config.ue_to_meter
         y_cm = origin_y + ((-float(position_m[1]) if self.unreal_config.invert_y else float(position_m[1])) * self.unreal_config.ue_to_meter)
         z_cm = origin_z
 
@@ -366,14 +404,18 @@ class AckermannUnrealEnv(gym.Env):
         quat = [0.0, 0.0, float(np.sin(half_yaw)), float(np.cos(half_yaw))]
         return [x_cm, y_cm, z_cm, *quat]
 
-    def _build_info(self, terminated: bool, truncated: bool) -> Dict[str, Any]:
-        car_position = np.asarray(self.car.position, dtype=np.float32)
-        
-        return {
+    def _build_info(self, terminated: np.ndarray, truncated: np.ndarray) -> Dict[str, Any]:
+        info = {
             "terminated": terminated,
             "truncated": truncated,
-            "car_position_m": car_position.copy(),
-            "car_orientation_rad": float(self.car.orientation),
-            "goal_relative": np.asarray(self.goal, dtype=np.float32).copy(),
-            "distance_to_goal": float(np.hypot(self.goal[0], self.goal[1]))
+            "car_position_m": np.zeros((self.num_agents, 3), dtype=np.float32),
+            "car_orientation_rad": np.zeros(self.num_agents, dtype=float),
+            "goal_relative": np.zeros((self.num_agents, 2), dtype=np.float32),
+            "distance_to_goal": np.zeros(self.num_agents, dtype=float)
         }
+        for i in range(self.num_agents):
+            # info["car_position_m"][i] = np.asarray(self.cars[i].position, dtype=np.float32)
+            info["car_orientation_rad"][i] = float(self.cars[i].orientation)
+            info["goal_relative"][i] = np.asarray(self.goals[i], dtype=np.float32)
+            info["distance_to_goal"][i] = float(np.hypot(self.goals[i][0], self.goals[i][1]))
+        return info
