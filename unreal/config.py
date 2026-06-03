@@ -2,6 +2,7 @@ OBS_DIM = 2  # [goal_x, goal_y]
 ACTION_DIM = 2  # [v, omega]
 HIDDEN_DIM = 256
 GRU_LAYERS = 2
+NUM_AGENTS = 2
 
 # RGB_IMAGE_DIM = 128 * 128 * 3  # Flattened RGB: 49152
 # DEPTH_IMAGE_DIM = 128 * 128 * 1  # Flattened Depth: 16384

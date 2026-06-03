@@ -23,7 +23,7 @@ from torchrl.data.replay_buffers.samplers import SliceSampler
 from torchrl.record.loggers.tensorboard import TensorboardLogger
 
 from ackermann_unreal_env import AckermannUnrealEnv
-from config import ACTION_DIM, BATCH_SIZE, BUFFER_SIZE, BURN_IN_LEN, EVAL_INTERVAL, EPS, FRAMES_PER_BATCH, GAMMA, GRU_LAYERS, HIDDEN_DIM, INIT_RANDOM_FRAMES, LR_ACTOR, LR_ALPHA, LR_CRITIC, OBS_DIM, SEQ_LEN, TARGET_ENTROPY, TOTAL_FRAMES, UPDATES_PER_BATCH
+from config import ACTION_DIM, BATCH_SIZE, BUFFER_SIZE, BURN_IN_LEN, EVAL_INTERVAL, EPS, FRAMES_PER_BATCH, GAMMA, GRU_LAYERS, HIDDEN_DIM, INIT_RANDOM_FRAMES, LR_ACTOR, LR_ALPHA, LR_CRITIC, OBS_DIM, SEQ_LEN, TARGET_ENTROPY, TOTAL_FRAMES, UPDATES_PER_BATCH, NUM_AGENTS
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 if torch.cuda.is_available():
@@ -109,7 +109,7 @@ class CriticFeatureExtractor(nn.Module):
     def __init__(self, obs_dim=OBS_DIM, hidden_dim=HIDDEN_DIM):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(obs_dim + 4 + 40, 256), # +4 critic_state, +40 obstacles
+            nn.Linear(obs_dim + 4 + 20 * NUM_AGENTS, 256), # +4 critic_state, +20 * num_agents obstacles
             nn.ReLU(),
             nn.Linear(256, 256),
             nn.ReLU(),
@@ -186,15 +186,15 @@ class PermuteImageWrapper(gym.ObservationWrapper):
         obs_space = env.observation_space
         self.observation_space = gym.spaces.Dict({
             "rgb": gym.spaces.Box(
-                low=np.transpose(obs_space["rgb"].low, (2, 0, 1)),
-                high=np.transpose(obs_space["rgb"].high, (2, 0, 1)),
-                shape=(3, 128, 128),
+                low=np.transpose(obs_space["rgb"].low, (0, 3, 1, 2)),
+                high=np.transpose(obs_space["rgb"].high, (0, 3, 1, 2)),
+                shape=(env.num_agents, 3, 128, 128),
                 dtype=obs_space["rgb"].dtype
             ),
             "depth": gym.spaces.Box(
-                low=np.transpose(obs_space["depth"].low, (2, 0, 1)),
-                high=np.transpose(obs_space["depth"].high, (2, 0, 1)),
-                shape=(1, 128, 128),
+                low=np.transpose(obs_space["depth"].low, (0, 3, 1, 2)),
+                high=np.transpose(obs_space["depth"].high, (0, 3, 1, 2)),
+                shape=(env.num_agents, 1, 128, 128),
                 dtype=obs_space["depth"].dtype
             ),
             "goal": obs_space["goal"],
@@ -204,14 +204,14 @@ class PermuteImageWrapper(gym.ObservationWrapper):
         })
 
     def observation(self, obs):
-        obs["rgb"] = np.transpose(obs["rgb"], (2, 0, 1))
-        obs["depth"] = np.transpose(obs["depth"], (2, 0, 1))
+        obs["rgb"] = np.transpose(obs["rgb"], (0, 3, 1, 2))
+        obs["depth"] = np.transpose(obs["depth"], (0, 3, 1, 2))
         return obs
 
-base_env = PermuteImageWrapper(AckermannUnrealEnv())
+base_env = PermuteImageWrapper(AckermannUnrealEnv(num_agents=NUM_AGENTS))
 
 env = TransformedEnv(
-    GymWrapper(base_env), 
+    GymWrapper(base_env, batch_size=torch.Size([NUM_AGENTS])), 
     InitTracker()
 )
 env.append_transform(actor_gru.make_tensordict_primer())
