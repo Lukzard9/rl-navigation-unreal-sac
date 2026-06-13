@@ -185,8 +185,10 @@ def main():
         color = 'mediumseagreen' if status == "Success" else ('crimson' if status == "Collision" else 'orange')
         plt.plot(aligned_xs, aligned_ys, c=color, alpha=0.7, linewidth=2)
         
-        plt.scatter([goal_dist], [0], c='gold', marker='*', s=200, edgecolors='black', zorder=5)
-
+        if status == "Collision":
+            plt.scatter([aligned_xs[-1]], [aligned_ys[-1]], c='red', marker='x', s=100, zorder=7)
+            
+    plt.scatter([goal_dist], [0], c='gold', marker='*', s=200, edgecolors='black', zorder=5)
     plt.scatter([0], [0], c='dodgerblue', marker='s', s=120, edgecolors='black', zorder=6, label='Start')
     
     from matplotlib.lines import Line2D
@@ -194,10 +196,11 @@ def main():
         Line2D([0], [0], color='mediumseagreen', lw=3),
         Line2D([0], [0], color='crimson', lw=3),
         Line2D([0], [0], color='orange', lw=3),
+        Line2D([0], [0], marker='x', color='w', markeredgecolor='red', markersize=10, markeredgewidth=2),
         Line2D([0], [0], marker='*', color='w', markerfacecolor='gold', markeredgecolor='black', markersize=15),
         Line2D([0], [0], marker='s', color='w', markerfacecolor='dodgerblue', markeredgecolor='black', markersize=10)
     ]
-    plt.legend(custom_lines, ['Successful Path', 'Collision', 'Timeout', 'Goal Position', 'Robot Start'])
+    plt.legend(custom_lines, ['Successful Path', 'Collision Path', 'Timeout', 'Crash Location', 'Goal Position', 'Robot Start'])
     
     plt.title("APF Baseline Trajectories (Normalized to +X Axis)", fontsize=14)
     plt.xlabel("X (meters) - Forward Progress", fontsize=12)
