@@ -1,7 +1,7 @@
 # Learning to Drive Around Moving Obstacles from RGB-D Images
 
 <p align="center">
-  <img src="media/gifs/real_run_2.gif" width="720" alt="Clearpath Warthog driving around a person standing in its path and reaching the goal"><br>
+  <img src="media/gifs/real_run_2.gif" width="432" alt="Clearpath Warthog driving around a person standing in its path and reaching the goal"><br>
   <em>A policy trained only in Unreal Engine, running on a real Clearpath Warthog and steering around a person in its path (3× speed).</em>
 </p>
 
@@ -78,10 +78,33 @@ The two methods are equal in static scenes, but once obstacles move the learned 
 
 I ran the simulation-trained policy on campus with a goal 20 m ahead, first in open space and then with a person standing as an obstacle at (10, 0) and at (10, 2). The robot reached the goal in all three runs, going around the person in a smooth arc and then turning back toward the goal.
 
-|                                            No obstacle                                            |                                       Person at (10, 0)                                       |                                       Person at (10, 2)                                       |
-| :-----------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------: |
-| <img src="media/gifs/real_run_1.gif" width="270" alt="Warthog driving to the goal in open space"> |  <img src="media/gifs/real_run_2.gif" width="270" alt="Warthog avoiding a person at (10,0)">  |  <img src="media/gifs/real_run_3.gif" width="270" alt="Warthog avoiding a person at (10,2)">  |
-|      <img src="media/pictures/exp1.png" width="270" alt="Recorded trajectory, no obstacle">       | <img src="media/pictures/exp2.png" width="270" alt="Recorded trajectory, obstacle at (10,0)"> | <img src="media/pictures/exp3.png" width="270" alt="Recorded trajectory, obstacle at (10,2)"> |
+<table>
+  <tr>
+    <th>Run (3× speed)</th>
+    <th>Recorded trajectory</th>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><b>No obstacle</b></td>
+  </tr>
+  <tr>
+    <td><img src="media/gifs/real_run_1.gif" width="432" alt="Warthog driving to the goal in open space"></td>
+    <td><img src="media/pictures/exp1.png" width="380" alt="Recorded trajectory, no obstacle"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><b>Person standing at (10, 0)</b></td>
+  </tr>
+  <tr>
+    <td><img src="media/gifs/real_run_2.gif" width="432" alt="Warthog avoiding a person at (10,0)"></td>
+    <td><img src="media/pictures/exp2.png" width="380" alt="Recorded trajectory, obstacle at (10,0)"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><b>Person standing at (10, 2)</b></td>
+  </tr>
+  <tr>
+    <td><img src="media/gifs/real_run_3.gif" width="432" alt="Warthog avoiding a person at (10,2)"></td>
+    <td><img src="media/pictures/exp3.png" width="380" alt="Recorded trajectory, obstacle at (10,2)"></td>
+  </tr>
+</table>
 
 ## Development stages
 
