@@ -6,3 +6,6 @@ modelkeep*
 *.npy
 *.mp4
 *.txt
+# README media
+!media/**/*.png
+desktop.ini
